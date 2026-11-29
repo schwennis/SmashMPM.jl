@@ -162,7 +162,7 @@ function _particle_set_fields(sel::FieldSelection, p_set, set_idx::Int, grid, sp
     push!(out, "position" => position)
 
     if wants(sel, :velocity) || wants(sel, :affine)
-        v_p, affines = extract_velocities(grid, p_set, spline)
+        v_p, affines = extract_velocities(grid, p_set, spline, set_idx)   # the set's own field(s)
         wants(sel, :velocity) && push!(out, "velocity" => _vectors(v_p))
         wants(sel, :affine)   && push!(out, "affine"   => _matrices(affines))
     end

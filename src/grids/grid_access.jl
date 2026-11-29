@@ -75,16 +75,25 @@ end
 #   check_stencil(grid, spline)                       host: sanity checks
 #
 # `idx` is a tuple that indexes the state arrays directly (state.mass[idx...]).
+#
+# `contact` is the per-node data a contact algorithm needs from the P2G
+# (see scatter_contact! below). It is `nothing` for every single-field grid,
+# only the write access of a MultiFieldGrid field carries it.
 
-struct DenseAccess{S}
+struct DenseAccess{S, C}
     state::S                # StructArray{GridNode}, indexed by (i, j, k)
+    contact::C              # contact data of the P2G (nothing: no contact)
 end
 
-struct SparseAccess{S, M <: AbstractTileMap, D <: AbstractDomain}
+struct SparseAccess{S, M <: AbstractTileMap, D <: AbstractDomain, C}
     state::S                # StructArray{GridNode}, indexed by (l, t)
     map::M                  # tile map that belongs to `state`
     domain::D
+    contact::C              # contact data of the P2G (nothing: no contact)
 end
+
+DenseAccess(state) = DenseAccess(state, nothing)
+SparseAccess(state, map, domain) = SparseAccess(state, map, domain, nothing)
 
 Adapt.@adapt_structure DenseAccess
 Adapt.@adapt_structure SparseAccess
@@ -93,6 +102,16 @@ read_access(g::DenseGrid)   = DenseAccess(g.state_read)
 write_access(g::DenseGrid)  = DenseAccess(g.state_write)
 read_access(g::SparseGrid)  = SparseAccess(g.state_read,  g.map_read,  g.domain)
 write_access(g::SparseGrid) = SparseAccess(g.state_write, g.map_write, g.domain)
+
+# Access of the grid that particle set `s` reads from / scatters into. A
+# single-field grid serves every set; a MultiFieldGrid hands out the field of
+# the set (grids/multi_field_grid.jl).
+read_access(g::AbstractGrid, s)  = read_access(g)
+write_access(g::AbstractGrid, s) = write_access(g)
+
+"""Copy of a grid access with the contact data `c` (used by the MultiFieldGrid)."""
+with_contact(a::DenseAccess, c)  = DenseAccess(a.state, c)
+with_contact(a::SparseAccess, c) = SparseAccess(a.state, a.map, a.domain, c)
 
 # node status returned by node_slot
 const NODE_OK       = 0     # node exists
@@ -178,6 +197,46 @@ end
     atomic_add!(g.state.e_mix, idx, e)
     return nothing
 end
+
+"""
+    scatter_contact!(g, idx, m_grad)
+
+Hand the contribution `m_grad = m_p ∇N_I(x_p)` of a particle to the mass gradient
+of the node to the contact data of the access (see `MassGradient`). Without
+contact data (every single-field grid) this compiles to nothing, so the P2G
+kernels can always call it.
+"""
+@inline scatter_contact!(g, idx, m_grad) = _scatter_contact!(g.contact, idx, m_grad)
+@inline _scatter_contact!(::Nothing, idx, m_grad) = nothing
+
+# explicit index forms, as atomic_add!
+@inline atomic_max!(a, (i, j, k)::NTuple{3, Int}, v) = (@atomic :monotonic a[i, j, k] max v; nothing)
+@inline atomic_max!(a, (l, t)::NTuple{2, Int}, v)    = (@atomic :monotonic a[l, t] max v; nothing)
+
+
+# ---- per-particle fields ---------------------------------------------------- #
+# With FractureContact a particle chooses its velocity field per node (base,
+# crack side or dust field of its body, src/contact/fracture_fields.jl). The
+# G2P2G kernel calls these hooks; for every other access they return their
+# input / nothing and compile away.
+#
+#   bind_g2p(read, p)                        read access of this particle (its field mask)
+#   init_field_data(read, T)                 per-particle G2P accumulator (∇D)
+#   accumulate_field_data(read, fd, cache, i, j, k, N, ∇N)
+#   bind_p2g(write, read, fd, p, material, state_old, state_new)
+#                                            write access of this particle (field choice)
+#   reference_cache(read, spline, base, write_cache)
+#                                            read lookups at the P2G stencil (heating)
+#   finish_p2g!(write, cache, p)             store the field mask of the P2G
+@inline bind_g2p(g, p_idx) = g
+@inline init_field_data(g, ::Type{T}) where {T} = nothing
+@inline accumulate_field_data(g, fd, cache, i, j, k, N, grad_N) = fd
+@inline bind_p2g(g, g_read, fd, p_idx, material, state_old, state_new) = g
+@inline reference_cache(g, spline, base, write_cache) = stencil_cache(g, spline, base)
+@inline finish_p2g!(g, cache, p_idx) = nothing
+
+"""Write access of the initial P2G of set `s` (no stress, no field choice yet)."""
+initial_write_access(grid::AbstractGrid, s) = write_access(grid, s)
 
 
 # ---- host-side checks ------------------------------------------------------- #

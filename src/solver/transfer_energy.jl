@@ -50,6 +50,10 @@ function _mixing_loss!(grid::SparseGrid)
     return nothing
 end
 
+# MultiFieldGrid: mixing happens only inside a field (the bodies of different
+# fields never share a node value); the contact adds its own loss afterwards.
+_mixing_loss!(grid::MultiFieldGrid) = (foreach(_mixing_loss!, grid.fields); nothing)
+
 # One thread per node of the active write tiles; the read tile with the same key
 # holds the reference velocity (tile not active in the read state: u = 0)
 @kernel function sparse_mixing_loss_kernel!(e, m, px, py, pz, keys_write, map_read, m_r, prx, pry, prz)
@@ -84,6 +88,26 @@ function _read_fields(grid::SparseGrid)
             e_mix = v(s.e_mix))
 end
 
+"""Kinetic energy Σ_I ½ |p_I|² / m_I and pending heat Σ_I e_mix of the read state."""
+function _grid_energy(grid::AbstractGrid)
+    T = typeof(grid.inv_dx)
+    g = _read_fields(grid)
+    kinetic = sum(_node_kinetic.(g.mass, g.momentum.x, g.momentum.y, g.momentum.z); init=zero(T))
+    pending = sum(g.e_mix; init=zero(T))
+    return kinetic, pending
+end
+
+# MultiFieldGrid: every field carries the kinetic energy of its own bodies
+function _grid_energy(grid::MultiFieldGrid{T}) where {T}
+    kinetic, pending = zero(T), zero(T)
+    for field in grid.fields
+        k, p = _grid_energy(field)
+        kinetic += k
+        pending += p
+    end
+    return kinetic, pending
+end
+
 """
     energy_budget(model) -> (kinetic, internal, elastic, pending, total)
 
@@ -92,19 +116,18 @@ end
               (SolidMaterial: specific internal energy e, incl. the volume work)
 - `elastic`:  Σ_p V0_p W_p, stored elastic energy (`strain_energy`; SolidMaterial:
               shear part only, the volumetric part is in e)
-- `pending`:  mixing loss of the last P2G that the next G2P books as heat
-              (only non-zero with `heating = true`)
+- `pending`:  mixing loss of the last P2G (and the contact loss of the last step)
+              that the next G2P books as heat (only non-zero with `heating = true`)
 - `total`:    sum of all four
 
 With `heating = true` the transfer itself conserves `total` up to rounding; the
 remaining change comes from the time integration (leapfrog fluctuation, mainly at
 contacts), the artificial viscosity and the boundary conditions.
+On a MultiFieldGrid the sums run over all fields.
 Diagnostic only (one reduction per field), not meant for every time step.
 """
 function energy_budget(model::MPMModel{T}) where {T}
-    g = _read_fields(model.grid)
-    kinetic = sum(_node_kinetic.(g.mass, g.momentum.x, g.momentum.y, g.momentum.z); init=zero(T))
-    pending = sum(g.e_mix; init=zero(T))
+    kinetic, pending = _grid_energy(model.grid)
 
     internal = zero(T)
     elastic  = zero(T)

@@ -10,6 +10,17 @@ function apply_boundary_condition!(::NullBoundaryCondition, grid::AbstractGrid)
     return nothing
 end
 
+apply_boundary_condition!(::NullBoundaryCondition, grid::MultiFieldGrid) = nothing
+
+
+# ---------------------------------------------------------------------------- #
+#                       MultiFieldGrid: field by field                         #
+# ---------------------------------------------------------------------------- #
+function apply_boundary_condition!(bc::AbstractBoundaryCondition, grid::MultiFieldGrid)
+    foreach(field -> apply_boundary_condition!(bc, field), grid.fields)
+    return nothing
+end
+
 # ---------------------------------------------------------------------------- #
 #                          No Slip Boundary Condition                          #
 # ---------------------------------------------------------------------------- #

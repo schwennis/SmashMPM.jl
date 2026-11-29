@@ -48,6 +48,7 @@ export AbstractParticleSet, Particle, SoAParticleSet
 include("grid.jl")
 export AbstractGrid, DenseGrid, GridNode
 export SparseGrid, AbstractDomain, OpenDomain, BoxDomain, TileHashMap
+export MultiFieldGrid
 export activate_tiles!, to_dense
 export grid_reset!
 
@@ -58,6 +59,12 @@ export apply_boundary_condition!
 include("external_forces.jl")
 export AbstractExternalForce, NoExternalForce, ConstantGravity, RadialInvSquareForceField, VectorFieldForce
 export apply_external_forces!
+
+include("contact.jl")
+export AbstractContact, NoContact, BardenhagenContact, FractureContact
+export AbstractNormals, SplineMassGradient, ParticleMassGradient
+export fracture_field_usage
+export apply_contact!, ContactStage, BeforeKick, AfterKick
 
 include("setup/geometry.jl")
 export AbstractShape, Sphere, Cylinder, RectangularPrism

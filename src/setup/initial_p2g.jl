@@ -39,6 +39,7 @@
 
         p_update = N * (mass * vel + mass * affine * r_rel) # Stress isnt calculated yet, so we need the factor m
         scatter!(grid, idx, N * mass, p_update)
+        scatter_contact!(grid, idx, (N * mass * M_inv(spline, inv_dx)) * r_rel)   # MultiFieldGrid only
     end
     return nothing
 end
@@ -49,18 +50,21 @@ end
 end
 
 """
-    initial_p2g!(grid, positions, velocities, affine, masses, spline)
+    initial_p2g!(grid, s, positions, velocities, affine, masses, spline)
 
-P2G of one body (common affine matrix `affine`) into `grid.state_write`.
+P2G of body / particle set `s` (common affine matrix `affine`) into the write
+state of its grid (`initial_write_access(grid, s)`: the (base) field of the body on a
+MultiFieldGrid).
 """
-function initial_p2g!(grid::AbstractGrid, positions, velocities, affine, masses, spline)
+function initial_p2g!(grid::AbstractGrid, s::Int, positions, velocities, affine, masses, spline)
     isempty(positions) && return nothing
     check_stencil(grid, spline)
 
-    backend = KernelAbstractions.get_backend(grid.state_write.mass)
+    access  = initial_write_access(grid, s)
+    backend = KernelAbstractions.get_backend(access.state.mass)
     kernel  = initial_p2g_kernel!(backend)
 
-    kernel(write_access(grid), positions, velocities, affine, masses, grid.origin, grid.inv_dx, spline;
+    kernel(access, positions, velocities, affine, masses, grid.origin, grid.inv_dx, spline;
            ndrange=length(positions))
 
     KernelAbstractions.synchronize(backend)
@@ -72,9 +76,22 @@ end
 #                       Preparation / finalization per grid                    #
 # ---------------------------------------------------------------------------- #
 # DenseGrid: initial_p2g! writes into state_write, afterwards read and write states are swapped
-prepare_initial_p2g!(::DenseGrid, particle_sets, spline)  = nothing
+prepare_initial_p2g!(::DenseGrid, particle_sets, spline, selected = all_sets(particle_sets)) = nothing
 finalize_initial_p2g!(grid::DenseGrid, particle_sets, spline) = grid_reset!(grid)
 
 # SparseGrid: activate the write tiles, scatter into them, then swap them to read
-prepare_initial_p2g!(grid::SparseGrid, particle_sets, spline) = (activate_tiles!(grid, particle_sets, spline); nothing)
+prepare_initial_p2g!(grid::SparseGrid, particle_sets, spline, selected = all_sets(particle_sets)) =
+    (activate_tiles!(grid, particle_sets, spline, selected); nothing)
 finalize_initial_p2g!(grid::SparseGrid, particle_sets, spline) = grid_reset!(grid, particle_sets, spline)
+
+# MultiFieldGrid: every field with its own particle sets; the mass gradient
+# buffers must cover the (possibly grown) write pools
+function prepare_initial_p2g!(grid::MultiFieldGrid, particle_sets, spline)
+    foreach(grid.fields, tuple_indices(grid.fields)) do field, f
+        prepare_initial_p2g!(field, particle_sets, spline, field_sets(grid, f))
+    end
+    _fit_gradients!(grid)
+    _fit_fracture!(grid.fracture, grid)
+    return nothing
+end
+finalize_initial_p2g!(grid::MultiFieldGrid, particle_sets, spline) = grid_reset!(grid, particle_sets, spline)

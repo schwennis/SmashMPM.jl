@@ -177,12 +177,18 @@ end
 # ---------------------------------------------------------------------------- #
 #                         Tile activation (sparse map)                         #
 # ---------------------------------------------------------------------------- #
-@kernel function activate_tiles_kernel!(map, positions, origin, inv_dx, domain, spline, margin)
+"""Particle filter of the tile activation: every particle."""
+struct AllParticles end
+@inline (::AllParticles)(p_idx) = true
+
+@kernel function activate_tiles_kernel!(map, positions, origin, inv_dx, domain, spline, margin, keep)
     p_idx = @index(Global, Linear)
 
     grid_pos = grid_position(positions[p_idx], inv_dx, origin)
 
-    if grid_pos_representable(grid_pos)
+    if !keep(p_idx)
+        # filtered out (e.g. not a dust particle): this map does not need its tiles
+    elseif grid_pos_representable(grid_pos)
         lo, hi = stencil_node_range(spline, grid_pos, margin)
         lo, hi = clip_range(domain, lo, hi)
 
@@ -200,15 +206,17 @@ end
 end
 
 """
-    register_tiles!(map, grid, positions, spline, margin)
+    register_tiles!(map, grid, positions, spline, margin, keep = AllParticles())
 
-Register the tiles around the given positions in the sparse grid.
+Register the tiles around the given positions in the sparse grid; only the
+particles with `keep(p_idx) == true` (device callable).
 """
-function register_tiles!(map::AbstractTileMap, grid::SparseGrid, positions, spline, margin::Int=ACTIVATION_MARGIN)
+function register_tiles!(map::AbstractTileMap, grid::SparseGrid, positions, spline,
+                         margin::Int=ACTIVATION_MARGIN, keep = AllParticles())
     isempty(positions) && return nothing
     backend = KernelAbstractions.get_backend(map.tile_keys)
     kernel = activate_tiles_kernel!(backend)
-    kernel(map, positions, grid.origin, grid.inv_dx, grid.domain, spline, margin;
+    kernel(map, positions, grid.origin, grid.inv_dx, grid.domain, spline, margin, keep;
            ndrange=length(positions))
     KernelAbstractions.synchronize(backend)
     return nothing
@@ -221,9 +229,11 @@ const TILE_POOL_HEADROOM = 5 // 4
 pool_tiles(grid::SparseGrid) = size(grid.state_write.mass, 2)
 
 """
-    activate_tiles!(grid, particle_sets, spline)
+    activate_tiles!(grid, particle_sets, spline, selected = all_sets(particle_sets))
 
 Allocate the write-grid tiles that the coming G2P2G step can scatter into.
+Only the particle sets with `selected[s] == true` are taken into account (a
+field of a MultiFieldGrid only holds the tiles of its own sets).
 Grows the (still empty) write pool if it is too small.
 
 Growing happens in at most two stages:
@@ -233,15 +243,27 @@ Growing happens in at most two stages:
   2. With an exact count `n`, pool and map are reallocated for `n` tiles plus
      `TILE_POOL_HEADROOM`, and the tiles are registered once more.
 """
-function activate_tiles!(grid::SparseGrid{T}, particle_sets, spline) where {T}
+function activate_tiles!(grid::SparseGrid, particle_sets, spline, selected = all_sets(particle_sets))
+    return activate_tiles!(grid) do map
+        foreach(particle_sets, selected) do p_set, use
+            use && register_tiles!(map, grid, p_set.particles.pos, spline, ACTIVATION_MARGIN)
+        end
+    end
+end
+
+"""
+    activate_tiles!(register!, grid::SparseGrid)
+
+Core of the activation: `register!(map)` inserts the needed tiles into the
+(empty) write map; it is called again after the map or pool had to grow.
+"""
+function activate_tiles!(register!::F, grid::SparseGrid{T}) where {F, T}
     backend  = KernelAbstractions.get_backend(grid.state_write.mass)
     MapType  = typeof(grid.map_write)
     domain_max = max_domain_tiles(grid.domain)
 
     while true
-        foreach(particle_sets) do p_set
-            register_tiles!(grid.map_write, grid, p_set.particles.pos, spline, ACTIVATION_MARGIN)
-        end
+        register!(grid.map_write)
 
         n = tile_count(grid.map_write)
         if n <= pool_tiles(grid) && max_tiles(grid.map_write) == pool_tiles(grid)
@@ -305,18 +327,18 @@ count_tiles(positions, dx::T, N::SVector{3, Int}, origin::SVector{3, T}, spline;
 #                         Grid interface (like DenseGrid)                      #
 # ---------------------------------------------------------------------------- #
 """
-    grid_reset!(grid::SparseGrid, particle_sets, spline)
+    grid_reset!(grid::SparseGrid, particle_sets, spline, selected = all_sets(particle_sets))
 
 Swap read <-> write, clear the new write state and activate the tiles that
-the next G2P2G step can write to (from the current particle positions).
-This is the variant used by `step!`.
+the next G2P2G step can write to (from the current positions of the
+`selected` particle sets). This is the variant used by `step!`.
 
 `grid_reset!(grid)` alone only swaps and clears; the write grid then has no
 active tiles until `activate_tiles!` is called.
 """
-function grid_reset!(grid::SparseGrid, particle_sets, spline)
+function grid_reset!(grid::SparseGrid, particle_sets, spline, selected = all_sets(particle_sets))
     grid_reset!(grid)
-    activate_tiles!(grid, particle_sets, spline)
+    activate_tiles!(grid, particle_sets, spline, selected)
     return nothing
 end
 

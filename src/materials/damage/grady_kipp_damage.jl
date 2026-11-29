@@ -16,6 +16,7 @@
 #   ε       = σ_max / ((1 - D) E)                   local tensile strain
 #   n_act   = #{ flaws of the particle with ε_j < ε }
 #   dD^⅓/dt = n_act c_g / R_s,   c_g = 0.4 c_l      (c_l: longitudinal wave speed)
+#   R_s     = rs_factor Δx                          growth length, fixed per grid
 #   D^⅓    <= (n_act / n_f)^⅓                       a particle is only completely
 #                                                   destroyed once all its flaws are active
 #
@@ -34,21 +35,28 @@ struct GradyKippDamage{T, V<:AbstractVector{Float32}} <: AbstractDamage
     m::Float64              # Weibull exponent
     k::Float64              # Weibull coefficient (1/m^3)
     cg_factor::T            # crack growth speed c_g = cg_factor * c_l
+    rs_factor::T            # growth length R_s = rs_factor * dx
     D_frac::T               # D >= D_frac: particle counts as fractured (isotropic F, no q in expansion)
     J_max::T                # upper bound of det F for fractured particles
     flaws::V                # activation strains of all particles (CSR), filled by init_states
 end
 
 """
-    GradyKippDamage{T}(; E, m, k, cg_factor = 0.4, D_frac = 0.99, J_max = 10)
+    GradyKippDamage{T}(; E, m, k, cg_factor = 0.4, rs_factor = 1.5, D_frac = 0.99, J_max = 10)
 
 Grady-Kipp damage with explicit Weibull flaws (Benz & Asphaug 1994, 1995).
+
+`rs_factor` sets the length over which a crack grows, R_s = rs_factor * dx. The
+default 1.5 dx is the support radius of the quadratic B-spline, the MPM counterpart
+of the SPH smoothing length used by miluphcuda (h ≈ 2.8 particle spacings; 1.5 dx
+= 3 spacings at ppc_1d = 2). The former choice, the radius of the particle volume,
+corresponds to rs_factor ≈ 0.31 at ppc_1d = 2.
 The flaws are distributed when the body is built (`init_states`), the instance
 created here has none yet.
 """
-function GradyKippDamage{T}(; E, m, k, cg_factor = 0.4, D_frac = 0.99, J_max = 10.0,
+function GradyKippDamage{T}(; E, m, k, cg_factor = 0.4, rs_factor = 1.5, D_frac = 0.99, J_max = 10.0,
                             flaws::AbstractVector{Float32} = Float32[]) where {T}
-    return GradyKippDamage(T(E), Float64(m), Float64(k), T(cg_factor), T(D_frac), T(J_max), flaws)
+    return GradyKippDamage(T(E), Float64(m), Float64(k), T(cg_factor), T(rs_factor), T(D_frac), T(J_max), flaws)
 end
 
 # The flaw array has to move to the device (CuArray -> CuDeviceArray in the kernel)
@@ -79,7 +87,7 @@ with the states of all particles.
 function init_states(dm::GradyKippDamage{T}, rng, n_p::Integer, V::Real) where {T}
     flaws, first_flaw, n_flaws = distribute_flaws(rng, n_p, dm.k * Float64(V), dm.m)
     states = [GradyKippState(zero(T), first_flaw[i], n_flaws[i]) for i in 1:n_p]
-    dm_new = GradyKippDamage(dm.E, dm.m, dm.k, dm.cg_factor, dm.D_frac, dm.J_max, flaws)
+    dm_new = GradyKippDamage(dm.E, dm.m, dm.k, dm.cg_factor, dm.rs_factor, dm.D_frac, dm.J_max, flaws)
     return dm_new, states
 end
 
@@ -159,8 +167,9 @@ damage_variable(st::GradyKippState) = st.D
         n_act += one(Int32)
     end
 
-    # growth of the crack volume, R_s: radius of the current particle volume
-    R_s  = cbrt(3 * det(kin.F) * kin.V0 / (4 * T(π)))
+    # growth of the crack volume over the fixed length R_s (independent of the
+    # current particle volume, like the constant smoothing length in SPH)
+    R_s  = dm.rs_factor * kin.dx
     ΔD13 = kin.dt * n_act * dm.cg_factor * c / R_s
 
     # damage never heals, but may only grow up to the fraction of active flaws

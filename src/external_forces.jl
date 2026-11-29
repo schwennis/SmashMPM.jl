@@ -22,6 +22,18 @@ struct NoExternalForce <: AbstractExternalForce end
     return nothing
 end
 
+@inline apply_external_forces!(::NoExternalForce, grid::MultiFieldGrid, dt::Real) = nothing
+
+
+# ---------------------------------------------------------------------------- #
+#                       MultiFieldGrid: field by field                         #
+# ---------------------------------------------------------------------------- #
+# Every force acts on the mass of every field (body forces are additive).
+function apply_external_forces!(force::AbstractExternalForce, grid::MultiFieldGrid, dt::Real)
+    foreach(field -> apply_external_forces!(force, field, dt), grid.fields)
+    return nothing
+end
+
 
 # ---------------------------------------------------------------------------- #
 #                               Constant Gravity                               #

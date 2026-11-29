@@ -72,6 +72,9 @@ function foreach_node(f, grid::SparseGrid)
     return nothing
 end
 
+# MultiFieldGrid (contact): every field carries its own bodies, the totals are sums
+foreach_node(f, grid::MultiFieldGrid) = foreach(field -> foreach_node(f, field), grid.fields)
+
 "Total mass, momentum and angular momentum (about the origin) of the grid, in Float64."
 function grid_totals(grid)
     acc = Ref((M = 0.0, P = zero(V3), L = zero(V3)))
@@ -91,6 +94,13 @@ function center_of_mass(model)
         X += m * V3(x)
     end
     return X / M
+end
+
+"Momentum of particle set i, with the particle velocities interpolated from its grid (field) by G2P."
+function set_momentum(model, i)
+    ps   = model.particle_sets[i]
+    v, _ = S.extract_velocities(model.grid, ps, model.shapefunction, i)
+    return sum(ps.particles.mass .* V3.(v))
 end
 
 "Particle positions of all sets, concatenated."
@@ -159,7 +169,8 @@ Two spinning elastic blocks of different density and stiffness that collide
 translation, rotation, deformation, multi-body nodes.
 """
 function colliding_blocks(; grid_type = DenseGrid, transfer = APIC(), domain = S.AutoDomain(),
-                            T = Float64, boundary_condition = NullBoundaryCondition())
+                            T = Float64, boundary_condition = NullBoundaryCondition(), contact = NoContact(),
+                            contact_groups = nothing)
     soft = NeoHookean(ρ = T(1000), E = T(1e6), ν = T(0.3))
     hard = NeoHookean(ρ = T(2000), E = T(4e6), ν = T(0.25))
     a = Body(RectangularPrism{T}(width = T(0.4), height = T(0.4), depth = T(0.4),
@@ -170,7 +181,8 @@ function colliding_blocks(; grid_type = DenseGrid, transfer = APIC(), domain = S
              SVector{3, T}(-1, 0.2, 0), SVector{3, T}(2, 0, -1), hard)
     setup = SimulationSetup(dx = T(0.1), t_max = T(10), dt_max = T(1e-3), padding = 4,
                             buffer_width = SVector(4, 4, 4), grid_type = grid_type,
-                            transfer = transfer, domain = domain, boundary_condition = boundary_condition)
+                            transfer = transfer, domain = domain, boundary_condition = boundary_condition,
+                            contact = contact, contact_groups = contact_groups)
     # heating = true only exercises the heat code path here; NeoHookean has no
     # internal energy to store it, which build_mpm_model rightly warns about
     return with_logger(NullLogger()) do
@@ -179,14 +191,14 @@ function colliding_blocks(; grid_type = DenseGrid, transfer = APIC(), domain = S
 end
 
 "Two colliding blocks of pressureless dust (perfectly inelastic, see HeatDust)."
-function dust_collision(; grid_type = DenseGrid, transfer = APIC(), T = Float64)
+function dust_collision(; grid_type = DenseGrid, transfer = APIC(), T = Float64, contact = NoContact())
     mat = HeatDust(T(1000))
     a = RectangularPrism{T}(width = T(0.5), height = T(0.5), depth = T(0.4), center = SVector{3, T}(-0.3, 0.05, 0))
     b = RectangularPrism{T}(width = T(0.4), height = T(0.4), depth = T(0.4), center = SVector{3, T}(0.27, -0.05, 0.02))
     bodies = (Body(a, SVector{3, T}(1, 0.1, 0), SVector{3, T}(0, 0, 2), mat),
               Body(b, SVector{3, T}(-1.5, 0, 0.2), SVector{3, T}(1, 0, 0), mat))
     setup = SimulationSetup(dx = T(0.1), t_max = T(10), padding = 4, buffer_width = SVector(5, 5, 5),
-                            dt_max = T(0.01), grid_type = grid_type, transfer = transfer)
+                            dt_max = T(0.01), grid_type = grid_type, transfer = transfer, contact = contact)
     return build_mpm_model(bodies, setup)
 end
 

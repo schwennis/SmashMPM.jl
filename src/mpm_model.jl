@@ -6,6 +6,7 @@
     EF<:AbstractExternalForce,
     SF<:AbstractShapeFunction,
     TR<:AbstractTransfer,
+    CT<:AbstractContact,
     B
 }
 
@@ -15,6 +16,7 @@
     external_force::EF = NoExternalForce()
     shapefunction::SF = QuadraticSpline()
     transfer::TR = APIC()
+    contact::CT = NoContact()           # NoContact: bodies share one grid; otherwise grid is a MultiFieldGrid
 
     backend::B = CPU()
 
@@ -49,6 +51,7 @@ function model_to_cpu(model::MPMModel)
         external_force = model.external_force,
         shapefunction = model.shapefunction,
         transfer = model.transfer,
+        contact = model.contact,
         backend = CPU(),
         t = model.t,
         t_max = model.t_max,
@@ -85,6 +88,18 @@ function grid_to_cpu(grid::SparseGrid)
         grid.n_active_write,
         grid.domain,
         grid.padding,
+        grid.origin,
+        grid.inv_dx
+    )
+end
+
+# Every field to the CPU (each stays sparse / dense as it is)
+function grid_to_cpu(grid::MultiFieldGrid)
+    return MultiFieldGrid(
+        map(grid_to_cpu, grid.fields),
+        isnothing(grid.mass_gradient) ? nothing : map(g -> adapt(Array, g), grid.mass_gradient),
+        grid.set_field,
+        fracture_to_cpu(grid.fracture),
         grid.origin,
         grid.inv_dx
     )

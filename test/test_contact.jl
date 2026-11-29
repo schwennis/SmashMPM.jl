@@ -1,0 +1,313 @@
+# ---------------------------------------------------------------------------- #
+#               Contact: multi-field grid + Bardenhagen algorithm               #
+# ---------------------------------------------------------------------------- #
+#   node law     Bardenhagen at one node: approach removed, separation and
+#                sliding free, Coulomb stick / slip, momentum exact, heat equals
+#                the kinetic energy loss, Galilean invariant (Float32)
+#   setup        one field per body / per contact group, invalid input
+#   kernels      type stable and allocation free (Float64, Float32); without
+#                contact the contact data is compiled away
+#   simulation   conservation on DenseGrid / SparseGrid (open, box) with the
+#                same trajectories; friction slows sliding monotonically in μ;
+#                the heat bookkeeping closes the energy budget; one group = no contact
+
+node(c, m, v, g) = S.contact_node(c, Tuple(m), Tuple(m .* v), Tuple(g))
+kinetic(m, p)    = sum(0.5 * dot(pb, pb) / mb for (mb, pb) in zip(m, p) if mb > 0)
+
+# ---------------------------------------------------------------------------- #
+#                               Node law (device)                              #
+# ---------------------------------------------------------------------------- #
+@testset "Bardenhagen node law" begin
+    # body 1 left of body 2: ∇m_1 points to +x (outwards), ∇m_2 to -x
+    m  = (1.0, 3.0)
+    g  = (V3(2, 0, 0), V3(-1, 0, 0))
+    v  = (V3(2, 0.5, 0), V3(-1, -0.2, 0))           # approaching, sliding in y
+    p  = m .* v
+    vc = sum(p) / sum(m)
+    n  = V3(1, 0, 0)
+
+    # frictionless: normal relative velocity removed, tangential untouched
+    pn, h = node(BardenhagenContact(), m, v, g)
+    vn = pn ./ m
+    @test abs(dot(vn[1] - vn[2], n)) < 1e-14
+    @test abs(vn[1][2] - v[1][2]) < 1e-15 && abs(vn[2][2] - v[2][2]) < 1e-15
+    @test norm(sum(pn) - sum(p)) < 1e-14
+    @test all(>=(0), h)
+    @test sum(h) ≈ kinetic(m, p) - kinetic(m, pn) rtol = 1e-13
+
+    # separating: free
+    pn, h = node(BardenhagenContact(μ = 0.5), m, (-v[1], -v[2]), g)
+    @test pn == m .* (-v[1], -v[2]) && h == (0.0, 0.0)
+
+    # no slip (μ = Inf) and stick (μ large enough): both move with the center of mass
+    for c in (BardenhagenContact(μ = Inf), BardenhagenContact(μ = 0.5))
+        pn, _ = node(c, m, v, g)
+        @test maximum(norm.(pn ./ m .- Ref(vc))) < 1e-14
+    end
+
+    # slip with Coulomb friction: the slip is reduced by exactly μ δ
+    μ  = 0.1
+    pn, h = node(BardenhagenContact(μ = μ), m, v, g)
+    δ  = dot(v[1] - vc, n)
+    @test abs(dot(pn[1] / m[1] - vc, n)) < 1e-14
+    @test abs(pn[1][2] / m[1] - v[1][2]) ≈ μ * δ rtol = 1e-13          # tangential: only y here
+    @test norm(sum(pn) - sum(p)) < 1e-14 && all(>=(0), h)
+
+    # only the direction of the gradients matters; a massless field changes nothing
+    @test maximum(norm.(node(BardenhagenContact(μ = μ), m, v, 7.0 .* g)[1] .- pn)) < 1e-14 * maximum(norm.(pn))
+    @test node(BardenhagenContact(), (1.0, 0.0), (v[1], zero(V3)), g)[1] == (p[1], zero(V3))
+
+    # three bodies: momentum exact, the heat is the kinetic energy loss of the node
+    rng = Xoshiro(3)
+    e_P = e_E = 0.0
+    for _ in 1:200
+        m3 = Tuple(rand(rng, 3) .+ 0.1)
+        v3 = Tuple(randn(rng, V3) for _ in 1:3)
+        g3 = Tuple(randn(rng, V3) for _ in 1:3)
+        pn, h = node(BardenhagenContact(μ = 0.3), m3, v3, g3)
+        P = sum(m3 .* v3)
+        e_P = max(e_P, norm(sum(pn) - P) / sum(norm.(m3 .* v3)))
+        e_E = max(e_E, abs(sum(h) - (kinetic(m3, m3 .* v3) - kinetic(m3, pn))) / kinetic(m3, m3 .* v3))
+    end
+    @test e_P < 1e-14 && e_E < 1e-13
+end
+
+@testset "Spline mass gradient = B-spline interpolant" begin
+    # ∇m(x_I) = Σ_J m_J ∇N_J(x_I) of a random nodal mass field, outwards (minus)
+    rng  = Xoshiro(7)
+    mass = rand(rng, 5, 5, 5)
+    ref  = zero(V3)
+    for I in CartesianIndices(mass)
+        ξ    = V3(3, 3, 3) - V3(Tuple(I))                  # (x_I - x_J) / Δx
+        dN   = V3(S.quadspline_1d(ξ[2]) * S.quadspline_1d(ξ[3]), S.quadspline_1d(ξ[1]) * S.quadspline_1d(ξ[3]),
+                  S.quadspline_1d(ξ[1]) * S.quadspline_1d(ξ[2])) .*
+               map(x -> abs(x) < 0.5 ? -2x : abs(x) < 1.5 ? -sign(x) * (1.5 - abs(x)) : 0.0, ξ)
+        ref -= mass[I] * dN * 10.0                         # inv_dx = 10
+    end
+    g = S._spline_gradient((a, b, c) -> S._dense_mass(mass, a, b, c), 3, 3, 3, 10.0)
+    @test g ≈ ref rtol = 1e-13
+end
+
+@testset "Contact heat is Galilean invariant (Float32)" begin
+    # same relative motion at 0 and at 3000 m/s: the heat must not change (it is
+    # evaluated relative to v_cm, ½|v|² = 4.5e6 J/kg never has to cancel)
+    T  = Float32
+    m  = (T(1), T(3))
+    g  = (SVector{3, T}(1, 0.2, 0), SVector{3, T}(-1, 0, 0.1))
+    v  = (SVector{3, T}(2, 0.5, 0), SVector{3, T}(-1, -0.2, 0))
+    u  = SVector{3, T}(3000, -1000, 500)
+    _, h0 = node(BardenhagenContact(μ = 0.3), m, v, g)
+    pn, h = node(BardenhagenContact(μ = 0.3), m, v .+ Ref(u), g)
+    @test eltype(h) === T && pn isa NTuple{2, SVector{3, T}}
+    @test maximum(abs.(h .- h0)) < 1f-3 * sum(h0)
+end
+
+
+# ---------------------------------------------------------------------------- #
+#                                    Setup                                     #
+# ---------------------------------------------------------------------------- #
+three_bodies(T = Float64) = (
+    Body(RectangularPrism{T}(width = T(0.3), height = T(0.3), depth = T(0.3), center = SVector{3, T}(-0.4, 0, 0)),
+         SVector{3, T}(1, 0, 0), zero(SVector{3, T}), NeoHookean(ρ = T(1000), E = T(1e6), ν = T(0.3))),
+    Body(RectangularPrism{T}(width = T(0.2), height = T(0.3), depth = T(0.3), center = SVector{3, T}(-0.15, 0, 0)),
+         SVector{3, T}(1, 0, 0), zero(SVector{3, T}), NeoHookean(ρ = T(3000), E = T(4e6), ν = T(0.3))),
+    Body(Sphere(T(0.2), SVector{3, T}(0.35, 0.05, 0)), SVector{3, T}(-1, 0, 0), zero(SVector{3, T}), Aluminum(T)))
+
+@testset "build_mpm_model: contact fields ($(nameof(G)))" for G in (DenseGrid, SparseGrid)
+    bodies = three_bodies()
+    setup(; kw...) = SimulationSetup(dx = 0.1, t_max = 1.0, grid_type = G; kw...)
+
+    @test build_mpm_model(bodies, setup()).grid isa G                       # default: one shared grid
+    grid = build_mpm_model(bodies, setup(contact = BardenhagenContact())).grid
+    @test grid isa MultiFieldGrid && S.n_fields(grid) == 3 && grid.set_field == (1, 2, 3)
+    @test all(f -> f isa G, grid.fields)
+
+    # projectile of two welded parts (group 1) against a target (group 2)
+    model = build_mpm_model(bodies, setup(contact = BardenhagenContact(μ = 0.2), contact_groups = (1, 1, 2)))
+    @test S.n_fields(model.grid) == 2 && model.grid.set_field == (1, 1, 2)
+    M = map(ps -> sum(ps.particles.mass), model.particle_sets)
+    @test grid_totals(model.grid.fields[1]).M ≈ M[1] + M[2] rtol = 1e-13      # every body in its field
+    @test grid_totals(model.grid.fields[2]).M ≈ M[3] rtol = 1e-13
+
+    @test_throws ArgumentError build_mpm_model(bodies, setup(contact = BardenhagenContact(), contact_groups = (1, 3, 3)))
+    @test_throws ArgumentError build_mpm_model(bodies, setup(contact = BardenhagenContact(), contact_groups = (1, 2)))
+    @test_throws ArgumentError build_mpm_model(bodies, setup(contact_groups = (1, 1, 2)))   # groups without contact
+    @test_throws ArgumentError BardenhagenContact(μ = -0.1)
+end
+
+
+# ---------------------------------------------------------------------------- #
+#                         Type stability / allocations                         #
+# ---------------------------------------------------------------------------- #
+@testset "contact kernels: $(nameof(G)), $(nameof(typeof(nm))), $T" for
+        G in (DenseGrid, SparseGrid), nm in (SplineMassGradient(), ParticleMassGradient()),
+        T in (Float64, Float32)
+    # three bodies of two material types (heterogeneous tuple), two fields
+    setup(; kw...) = SimulationSetup(dx = T(0.1), t_max = T(1), grid_type = G, transfer = PolyPIC(heating = true); kw...)
+    model = with_logger(NullLogger()) do                # NeoHookean cannot take up heat (warning)
+        build_mpm_model(three_bodies(T), setup(contact = BardenhagenContact(μ = 0.3, normals = nm), contact_groups = (1, 1, 2)))
+    end
+    g     = model.grid
+    # the P2G only scatters a mass gradient if the normals need it
+    @test isnothing(g.mass_gradient) == !(nm isa ParticleMassGradient)
+    @test isnothing(S.write_access(g, 1).contact) == !(nm isa ParticleMassGradient)
+
+    # G2P2G of one particle into its field (incl. the mass gradient)
+    for s in 1:3
+        ps   = model.particle_sets[s]
+        args = (1, ps.particles, ps.material, S.read_access(g, s), S.write_access(g, s),
+                g.origin, g.inv_dx, model.shapefunction, model.transfer, T(1e-7))
+        @test_opt S.g2p2g_particle!(args...)
+        @test_call S.g2p2g_particle!(args...)
+        @test allocs(S.g2p2g_particle!, args...) == 0
+    end
+    # without contact the contact slot is `nothing`: the plain single-grid access
+    plain = with_logger(() -> build_mpm_model(three_bodies(T), setup()), NullLogger())
+    @test S.write_access(plain.grid, 1).contact === nothing
+
+    # node law and node update (the code one thread of the contact kernel runs)
+    m, v = (T(1), T(2)), (SVector{3, T}(1, 0, 0), SVector{3, T}(-1, 0.5, 0))
+    gr   = (SVector{3, T}(1, 0, 0), SVector{3, T}(-1, 0, 0))
+    @test_opt S.contact_node(model.contact, m, m .* v, gr)
+    @test allocs(S.contact_node, model.contact, m, m .* v, gr) == 0
+    states = map(f -> f.state_write, g.fields)
+    for stage in (BeforeKick(), AfterKick())
+        @test_opt S.contact_node(model.contact, m, m .* v, gr, stage)
+        args = if G === DenseGrid
+            (S.dense_contact_node!, (model.contact, stage, model.transfer, states, g.mass_gradient, 3, 3, 3, g.inv_dx))
+        else
+            maps = map(f -> f.map_write, g.fields)
+            (S.sparse_contact_node!, (model.contact, stage, model.transfer, states, g.mass_gradient, maps,
+                                      g.fields[1].domain, maps[1].tile_keys, 1, 1, 1, g.inv_dx))
+        end
+        @test_opt args[1](args[2]...)
+        @test_call args[1](args[2]...)
+        @test allocs(args[1], args[2]...) == 0
+    end
+
+    # host side: a whole step stays inferable and in T
+    @test @inferred(step!(model)) isa T
+    @test_opt target_modules = (SmashMPM,) apply_contact!(model.contact, g, model.transfer, AfterKick())
+    @test all(x -> x isa T, energy_budget(model))
+end
+
+
+# ---------------------------------------------------------------------------- #
+#                                  Simulation                                  #
+# ---------------------------------------------------------------------------- #
+@testset "Conservation with contact, DenseGrid ≡ SparseGrid: $(nameof(typeof(tr))), $(nameof(typeof(nm)))" for
+        (tr, nm) in ((APIC(), SplineMassGradient()), (PolyPIC(heating = true), SplineMassGradient()),
+                     (APIC(), ParticleMassGradient()))
+
+    c      = BardenhagenContact(μ = 0.3, normals = nm)
+    models = (dense = colliding_blocks(; transfer = tr, contact = c),
+              open  = colliding_blocks(; transfer = tr, contact = c, grid_type = SparseGrid),
+              box   = colliding_blocks(; transfer = tr, contact = c, grid_type = SparseGrid, domain = FittedBox()))
+    tot0   = map(m -> grid_totals(m.grid), models)
+    P_a0   = set_momentum(models.dense, 1)
+    P_ref  = sum(ps -> sum(ps.particles.mass), models.dense.particle_sets) * 1.0    # M × 1 m/s
+    dev    = map(_ -> (M = 0.0, P = 0.0, L = 0.0), models)
+    for _ in 1:60
+        foreach(step!, models)
+        dev = map(models, tot0, dev) do m, t0, d
+            t = grid_totals(m.grid)
+            (M = max(d.M, abs(t.M - t0.M) / t0.M), P = max(d.P, norm(t.P - t0.P) / P_ref),
+             L = max(d.L, norm(t.L - t0.L) / norm(t0.L)))
+        end
+    end
+
+    @testset "$name" for name in keys(models)
+        @test dev[name].M < 1e-13
+        @test dev[name].P < 1e-12
+        @test dev[name].L < 1e-12          # equal and opposite impulses at the same node
+    end
+    @test norm(set_momentum(models.dense, 1) - P_a0) > 0.2 * norm(P_a0)     # they did collide
+
+    x_dense = all_positions(models.dense)
+    @test maximum(norm.(all_positions(models.open) .- x_dense)) < 1e-12
+    @test maximum(norm.(all_positions(models.box)  .- x_dense)) < 1e-12
+    @test all(m -> all(f -> S.missed_count(f.map_read) == 0, m.grid.fields), (models.open, models.box))
+end
+
+"Two elastic blocks face to face, approaching with ±va (x) and sliding with ±vt (y)."
+function sliding_blocks(; contact, grid_type = DenseGrid, va = 0.3, vt = 1.0)
+    mat = NeoHookean(ρ = 1000.0, E = 1e6, ν = 0.3)
+    box(x) = RectangularPrism{Float64}(width = 0.4, height = 0.4, depth = 0.4, center = V3(x, 0, 0))
+    bodies = (Body(box(-0.25), V3(va, vt, 0), zero(V3), mat), Body(box(0.25), V3(-va, -vt, 0), zero(V3), mat))
+    setup  = SimulationSetup(dx = 0.1, t_max = 10.0, dt_max = 1e-3, padding = 4, buffer_width = SVector(6, 6, 6),
+                             grid_type = grid_type, contact = contact)
+    return build_mpm_model(bodies, setup)
+end
+
+@testset "Friction: sliding slows down monotonically in μ ($(nameof(typeof(nm))))" for
+        nm in (SplineMassGradient(), ParticleMassGradient())
+    # tangential velocity of body 1 after the contact phase (0.2 s), started with 1 m/s
+    vt(c) = (m = run!(sliding_blocks(contact = c), 200); set_momentum(m, 1)[2] / sum(m.particle_sets[1].particles.mass))
+    v_0, v_03, v_inf = vt(BardenhagenContact(normals = nm)), vt(BardenhagenContact(μ = 0.3, normals = nm)),
+                       vt(BardenhagenContact(μ = Inf, normals = nm))
+    @test v_0 > 0.95                    # frictionless: only the (tilted) normals at the edges act tangentially
+    @test v_0 > v_03 > v_inf            # Coulomb friction
+    @test vt(NoContact()) < v_inf       # one shared grid: the blocks stick together, even in the normal direction
+end
+
+@testset "Heat bookkeeping with contact ($(nameof(G)), $scheme)" for G in (DenseGrid, SparseGrid), scheme in (APIC, PolyPIC)
+    # pressureless dust: the contact is perfectly inelastic, all of its loss becomes heat
+    c    = BardenhagenContact(μ = 0.3)
+    cold = run!(dust_collision(; grid_type = G, transfer = scheme(), contact = c), 80)
+    hot  = dust_collision(; grid_type = G, transfer = scheme(heating = true), contact = c)
+    E0   = energy_budget(hot).total
+    err  = maximum(1:80) do _
+        step!(hot)
+        abs(energy_budget(hot).total - E0) / E0
+    end
+    E_cold, E_hot = energy_budget(cold), energy_budget(hot)
+
+    @test (E0 - E_cold.total) / E0 > 0.1                               # without heating: lost
+    @test err < 1e-12                                                  # K + U + pending conserved
+    @test E_hot.internal > 0.1 * E0
+    e_ref = E0 / sum(ps -> sum(ps.particles.mass), hot.particle_sets)
+    @test minimum(ps -> minimum(st -> st.e, ps.particles.mat_state), hot.particle_sets) > -1e-12 * e_ref
+    @test E_hot.kinetic ≈ E_cold.kinetic rtol = 1e-10
+end
+
+@testset "Stressed contact with heating creates no energy ($(nameof(typeof(c))), $(nameof(G)))" for
+        c in (BardenhagenContact(μ = 0.3), FractureContact(μ_body = 0.3)), G in (DenseGrid, SparseGrid)
+    # Every field sees a free surface at the contact: the stress kicks the edge nodes towards
+    # the other body. That velocity is the contact force, not dissipation (AfterKick books
+    # only the friction work). Booking it as heat made the total grow every step.
+    solid() = SolidMaterial(; eos = MurnaghanEOS{Float64}(ρ0 = 1000.0, K0 = 1e7, n = 4.0, η_limit = 0.9),
+                            elasticity = HypoElasticity{Float64}(5e6), ρ = 1000.0)
+    cube(x, v) = Body(RectangularPrism{Float64}(width = 0.06, height = 0.06, depth = 0.06, center = V3(x, 0.01, 0)),
+                      V3(v, 0, 0), zero(V3), solid())
+    model(tr, contact) = build_mpm_model((cube(-0.035, 5.0), cube(0.035, -5.0)),
+        SimulationSetup(dx = 0.01, t_max = 1.0, grid_type = G, transfer = tr, contact = contact,
+                        padding = 3, buffer_width = SVector(4, 4, 4)))
+    hot, cold, plain = model(APIC(heating = true), c), model(APIC(), c), model(APIC(heating = true), NoContact())
+    E0 = energy_budget(hot).total
+    e_max = 0.0
+    for _ in 1:200
+        foreach(step!, (hot, cold, plain))
+        e_max = max(e_max, energy_budget(hot).total / E0)
+    end
+    @test e_max <= 1 + 1e-3                                         # was +3 % here, ×3 in a stiff impact
+    @test energy_budget(hot).total > energy_budget(cold).total      # the heat is booked
+    @test energy_budget(hot).total / E0 > energy_budget(plain).total / E0 - 0.05   # loses about as much as one grid
+end
+
+@testset "One contact group is the shared grid ($(nameof(G)))" for G in (DenseGrid, SparseGrid)
+    # all bodies in one field: same physics as without contact (only rounding differs)
+    plain   = run!(colliding_blocks(; grid_type = G), 40)
+    grouped = run!(colliding_blocks(; grid_type = G, contact = BardenhagenContact(), contact_groups = (1, 1)), 40)
+    @test S.n_fields(grouped.grid) == 1
+    @test maximum(norm.(all_positions(grouped) .- all_positions(plain))) < 1e-12
+end
+
+@testset "Walls act on every field" begin
+    model = colliding_blocks(; contact = BardenhagenContact(), boundary_condition = NoSlipBoundary())
+    run!(model, 5)
+    pad = model.grid.fields[1].padding
+    @test all(model.grid.fields) do f
+        p = f.state_read.momentum
+        all(iszero, view(p.x, 1:pad, :, :)) && all(iszero, view(p.y, :, 1:pad, :)) && all(iszero, view(p.z, :, :, 1:pad))
+    end
+end

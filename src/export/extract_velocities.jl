@@ -4,8 +4,21 @@
 # BoxDomain) carry no mass and are skipped.
 using Base.Threads
 function extract_velocities(grid::AbstractGrid, particle_set::SoAParticleSet, spline::AbstractShapeFunction)
-    grid_read = read_access(grid)
-    T = eltype(grid.state_read.mass)
+    return _extract_velocities(read_access(grid), grid, particle_set, spline)
+end
+
+"""
+    extract_velocities(grid, particle_set, spline, s)
+
+As above, for particle set `s` of the model grid: on a MultiFieldGrid every
+particle reads from its own field(s) (per node with FractureContact).
+"""
+function extract_velocities(grid::AbstractGrid, particle_set::SoAParticleSet, spline::AbstractShapeFunction, s::Int)
+    return _extract_velocities(read_access(grid, s), grid, particle_set, spline)
+end
+
+function _extract_velocities(grid_read, grid::AbstractGrid, particle_set::SoAParticleSet, spline::AbstractShapeFunction)
+    T = typeof(grid.inv_dx)
 
     num_particles = length(particle_set.particles.mass)
     velocities = Vector{SVector{3, T}}(undef, num_particles)
@@ -16,7 +29,7 @@ function extract_velocities(grid::AbstractGrid, particle_set::SoAParticleSet, sp
 
     @threads for p_idx in 1:num_particles
         pos = particle_set.particles.pos[p_idx]
-        vel, B = _g2p_velocity(grid_read, pos, origin, inv_dx, spline)
+        vel, B = _g2p_velocity(bind_g2p(grid_read, p_idx), pos, origin, inv_dx, spline)
         velocities[p_idx] = vel
         affines[p_idx] = B * M_inv(spline, inv_dx)
     end

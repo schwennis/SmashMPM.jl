@@ -37,6 +37,8 @@ const TEST_FILES = [
     "materials",
     "grids",
     "simulation",
+    "contact",
+    "fracture_contact",
     "export",
 ]
 const SELECTED = isempty(ARGS) ? TEST_FILES : filter(f -> f in ARGS, TEST_FILES)

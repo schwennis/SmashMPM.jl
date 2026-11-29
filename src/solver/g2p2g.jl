@@ -38,6 +38,11 @@
         return nothing
     end
 
+    # per-particle fields (FractureContact): the fields this particle wrote to in the
+    # last P2G, plus the ∇D accumulator; otherwise the access itself and nothing
+    grid_read_p = bind_g2p(grid_read, p_idx)
+    field_data  = init_field_data(grid_read_p, T)
+
     iterator_i, iterator_j, iterator_k = get_support_offsets(spline)
 
     vel = zero(SVector{3, T})
@@ -50,7 +55,7 @@
 
     # ---------------------------------- G2P ---------------------------------- #
     base_node_old = get_support_base(spline, grid_pos_old)
-    cache_old     = stencil_cache(grid_read, spline, base_node_old)
+    cache_old     = stencil_cache(grid_read_p, spline, base_node_old)
     weights_old   = stencil_weights(spline, grid_pos_old, base_node_old)   # once per stencil
     high_old      = higher_stencil(transfer, spline, grid_pos_old)
 
@@ -59,16 +64,18 @@
         j = base_node_old[2] + dj
         k = base_node_old[3] + dk
 
-        idx, status = node_slot(grid_read, cache_old, i, j, k)
+        idx, status = node_slot(grid_read_p, cache_old, i, j, k)
         status == NODE_OK || continue           # clipped or inactive: no mass there
 
-        m = node_mass(grid_read, idx)
+        m = node_mass(grid_read_p, idx)
         if m > mass_cutoff
             natural_coords = grid_pos_old - SVector(i, j, k)
             r_rel = - natural_coords * dx
             N = stencil_weight(weights_old, di, dj, dk)
+            field_data = accumulate_field_data(grid_read_p, field_data, cache_old, i, j, k,
+                                               N, (N * M_inv(spline, inv_dx)) * r_rel)
 
-            v_grid = node_momentum(grid_read, idx) / m
+            v_grid = node_momentum(grid_read_p, idx) / m
             vel = vel + N * v_grid
             B = B + B_update(spline, N, r_rel, v_grid)
             b_high = accumulate_higher(b_high, N, v_grid, higher_basis(high_old, -natural_coords, (di, dj, dk)))
@@ -82,7 +89,7 @@
                 end
                 dv = v_grid - u_ref
                 v2_grid  += N * dot(dv, dv)
-                mix_heat += N * node_e_mix(grid_read, idx) / m   # mass share w m_p / m_I, per unit mass
+                mix_heat += N * node_e_mix(grid_read_p, idx) / m   # mass share w m_p / m_I, per unit mass
             end
         end
     end
@@ -131,6 +138,9 @@
     soundspeed_new = soundspeed(material, mat_state_write)
     particles.wave_speed[p_idx] = soundspeed_new + norm(vel)
 
+    # per-particle fields: choose the fields of the P2G (damage of the step start)
+    grid_write_p = bind_p2g(grid_write, grid_read_p, field_data, p_idx, material, mat_state, mat_state_write)
+
 
     # ---------------------------------- P2G ---------------------------------- #
     if !position_ok(grid_write, grid_pos_new)
@@ -139,17 +149,17 @@
     end
 
     base_node_new = get_support_base(spline, grid_pos_new)
-    cache_new     = stencil_cache(grid_write, spline, base_node_new)
+    cache_new     = stencil_cache(grid_write_p, spline, base_node_new)
     weights_new   = stencil_weights(spline, grid_pos_new, base_node_new)
     # heating: node velocities of the read state are the reference of e_mix
-    cache_ref     = heating ? stencil_cache(grid_read, spline, base_node_new) : nothing
+    cache_ref     = heating ? reference_cache(grid_read_p, spline, base_node_new, cache_new) : nothing
 
     for di in iterator_i, dj in iterator_j, dk in iterator_k
         i = base_node_new[1] + di
         j = base_node_new[2] + dj
         k = base_node_new[3] + dk
 
-        idx, status = node_slot(grid_write, cache_new, i, j, k)
+        idx, status = node_slot(grid_write_p, cache_new, i, j, k)
         if status != NODE_OK
             # tile was not activated: particle moved further than ACTIVATION_MARGIN
             status == NODE_INACTIVE && record_miss!(grid_write)
@@ -166,15 +176,19 @@
 
         p_update = N * mass * v_node
         f_update = -N * vol_new * M_inv(spline, inv_dx) * (σ * r_rel)
-        scatter!(grid_write, idx, N * mass, p_update, f_update)
+        scatter!(grid_write_p, idx, N * mass, p_update, f_update)
+        # contact (MultiFieldGrid only, otherwise compiled away): mass gradient of
+        # the body, m_p ∇N_I with the APIC gradient ∇N_I = N M⁻¹ (x_I - x_p)
+        scatter_contact!(grid_write_p, idx, (N * mass * M_inv(spline, inv_dx)) * r_rel)
         if heating
             # deposited energy relative to the read velocity u_I of the node (same u_I for
             # all particles of the node and in mixing_loss!): Galilean invariant
-            dvn = v_node - reference_velocity(grid_read, cache_ref, i, j, k, T)
-            scatter_energy!(grid_write, idx, T(0.5) * N * mass * dot(dvn, dvn))
+            dvn = v_node - reference_velocity(grid_read_p, cache_ref, i, j, k, T)
+            scatter_energy!(grid_write_p, idx, T(0.5) * N * mass * dot(dvn, dvn))
         end
     end
 
+    finish_p2g!(grid_write_p, cache_new, p_idx)     # per-particle fields: store the field mask
     return nothing
 end
 
@@ -197,7 +211,8 @@ end
 
 G2P from `grid.state_read`, particle update, P2G into `grid.state_write`.
 Works for every grid type that implements the grid access interface and for
-every transfer scheme (`model.transfer`: APIC or PolyPIC).
+every transfer scheme (`model.transfer`: APIC or PolyPIC). On a MultiFieldGrid
+every particle set reads from and scatters into the field of its body.
 """
 function g2p2g!(model::MPMModel{T}, dt::T) where {T}
     grid     = model.grid
@@ -207,14 +222,12 @@ function g2p2g!(model::MPMModel{T}, dt::T) where {T}
 
     check_stencil(grid, spline)
     check_transfer(transfer, spline)
-    grid_read  = read_access(grid)
-    grid_write = write_access(grid)
 
     kernel = g2p2g_kernel!(backend)
 
-    foreach(model.particle_sets) do particle_set
+    foreach(model.particle_sets, tuple_indices(model.particle_sets)) do particle_set, s
         kernel(particle_set.particles, particle_set.material,
-               grid_read, grid_write,
+               read_access(grid, s), write_access(grid, s),
                grid.origin, grid.inv_dx, spline, transfer, dt;
                ndrange=length(particle_set.particles))
     end

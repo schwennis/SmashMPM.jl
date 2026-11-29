@@ -23,6 +23,10 @@
 #   grid/velocity     (3, M)  momentum / mass, 0 for empty nodes (off by default)
 #   grid/origin, grid/dx      grid frame (origin = position of node (1, 1, 1))
 #
+#   MultiFieldGrid (contact): every field f is its own block, the node datasets
+#   are in grid/Field{f}/... (ParaView block "MPM_Grid_Field{f}"); origin and dx
+#   stay in grid/. The particle velocities are the G2P of the field of the set.
+#
 # Every particle set has its own group; empty sets are skipped. In the XDMF file
 # every set is its own <Grid Name="ParticleSet{i}"> inside one spatial
 # collection, so ParaView shows one block per particle set (+ "MPM_Grid").
@@ -39,6 +43,7 @@
 #             particles: n_particles, n_sets
 #             particles/ParticleSet{i}: n_particles, set_index, material
 #             grid: type, n_nodes (+ n_tiles, tile_size for the SparseGrid)
+#                   (+ n_fields, field_type for the MultiFieldGrid, n_tiles per field)
 
 # ---------------------------------------------------------------------------- #
 #                                Field selection                               #
@@ -270,6 +275,28 @@ function _grid_velocity(mass::AbstractVector{T}, momentum::AbstractMatrix{T}) wh
     return v
 end
 
+"""
+    _grid_blocks(sel, grid) -> Vector{_ExportBlock}
+
+Grid blocks of the output: one block `MPM_Grid` (group `grid`), or one block
+`MPM_Grid_Field{f}` (group `grid/Field{f}`) per non-empty field of a MultiFieldGrid.
+"""
+function _grid_blocks(sel::FieldSelection, grid::AbstractGrid)
+    nodes = _export_grid_nodes(grid)
+    M     = size(nodes.position, 2)
+    return M > 0 ? [_ExportBlock("MPM_Grid", "grid", M, _grid_fields(sel, nodes))] : _ExportBlock[]
+end
+
+function _grid_blocks(sel::FieldSelection, grid::MultiFieldGrid)
+    blocks = _ExportBlock[]
+    for (f, field) in enumerate(grid.fields)
+        nodes = _export_grid_nodes(field)
+        M     = size(nodes.position, 2)
+        M > 0 && push!(blocks, _ExportBlock("MPM_Grid_Field$(f)", "grid/Field$(f)", M, _grid_fields(sel, nodes)))
+    end
+    return blocks
+end
+
 "Selected grid datasets, `position` first."
 function _grid_fields(sel::FieldSelection, nodes::NamedTuple)
     out = Pair{String, Array}["position" => nodes.position]
@@ -298,6 +325,15 @@ _write_grid_tile_info!(g, ::DenseGrid) = nothing
 function _write_grid_tile_info!(g, grid::SparseGrid)
     attributes(g)["n_tiles"]   = grid.n_active_read
     attributes(g)["tile_size"] = TILE_SIZE
+    return nothing
+end
+function _write_grid_tile_info!(g, grid::MultiFieldGrid)
+    attributes(g)["n_fields"]   = length(grid.fields)
+    attributes(g)["field_type"] = string(nameof(typeof(first(grid.fields))))
+    if first(grid.fields) isa SparseGrid
+        attributes(g)["n_tiles"]   = [field.n_active_read for field in grid.fields]   # per field
+        attributes(g)["tile_size"] = TILE_SIZE
+    end
     return nothing
 end
 
@@ -361,14 +397,7 @@ function write_output(exporter::HDF5Exporter, model::MPMModel, step::Int, time::
     n_particles = sum(b -> b.n, particle_blocks; init = 0)
 
     # 2. Grid nodes: no conversion to a dense grid, a SparseGrid exports its active tiles
-    grid_block = nothing
-    if exporter.export_grid
-        nodes = _export_grid_nodes(grid)
-        M     = size(nodes.position, 2)
-        if M > 0
-            grid_block = _ExportBlock("MPM_Grid", "grid", M, _grid_fields(exporter.grid_fields, nodes))
-        end
-    end
+    grid_blocks = exporter.export_grid ? _grid_blocks(exporter.grid_fields, grid) : _ExportBlock[]
 
     h5open(h5_path, "w") do file
         for (block, (set_idx, material)) in zip(particle_blocks, set_info)
@@ -383,9 +412,9 @@ function write_output(exporter::HDF5Exporter, model::MPMModel, step::Int, time::
             attributes(file["particles"])["n_sets"]      = length(particle_blocks)
         end
 
-        if !isnothing(grid_block)
-            _write_block!(file, grid_block, level)
-            _write_grid_info!(file, grid, grid_block.n)
+        if !isempty(grid_blocks)
+            foreach(block -> _write_block!(file, block, level), grid_blocks)
+            _write_grid_info!(file, grid, sum(block -> block.n, grid_blocks))
         end
 
         attributes(file)["time"] = Float64(time)
@@ -393,7 +422,7 @@ function write_output(exporter::HDF5Exporter, model::MPMModel, step::Int, time::
     end
 
     if exporter.write_xdmf
-        blocks = isnothing(grid_block) ? particle_blocks : [particle_blocks; grid_block]
+        blocks = [particle_blocks; grid_blocks]
         _write_xdmf_metadata(exporter.output_dir, exporter.filename_prefix, padded_idx,
                              blocks, Float64(time))
     end

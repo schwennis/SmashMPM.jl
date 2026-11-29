@@ -104,16 +104,60 @@ xmf(path) = read(replace(path, ".h5" => ".xmf"), String)
     rm(dir; recursive = true, force = true)
 end
 
+@testset "HDF5 export: MultiFieldGrid ($(nameof(G)))" for G in (DenseGrid, SparseGrid)
+    # one block per field, particle velocities from the field of their own body
+    model = colliding_blocks(; grid_type = G, contact = BardenhagenContact(μ = 0.3))
+    run!(model, 20)
+    dir  = mktempdir()
+    path = write_output(HDF5Exporter(output_dir = dir, filename_prefix = "c_", export_grid = true,
+                                     grid_fields = :all), model, 4)
+    g    = model.grid
+    @test h5attr(path, "grid", "n_fields") == 2 && h5attr(path, "grid", "type") == "MultiFieldGrid"
+    n = 0
+    for f in 1:2
+        d   = h5read_all(path, "grid/Field$f")
+        tot = grid_totals(g.fields[f])
+        n  += size(d["position"], 2)
+        @test sum(d["mass"]) ≈ tot.M rtol = 1e-13
+        @test vec(sum(d["momentum"]; dims = 2)) ≈ tot.P rtol = 1e-12
+        @test occursin("<Grid Name=\"MPM_Grid_Field$f\"", xmf(path))
+    end
+    @test h5attr(path, "grid", "n_nodes") == n
+    for (i, ps) in enumerate(model.particle_sets)
+        v, _ = S.extract_velocities(g, ps, model.shapefunction, i)
+        @test h5read_all(path, "particles/ParticleSet$i")["velocity"] == reduce(hcat, v)
+    end
+    rm(dir; recursive = true, force = true)
+end
+
+@testset "HDF5 export: FractureContact" begin
+    # 2 groups x (base, split, dust); particle velocities by the field mask of every particle
+    model = colliding_blocks(; grid_type = SparseGrid, contact = FractureContact(μ_body = 0.3))
+    run!(model, 10)
+    dir  = mktempdir()
+    path = write_output(HDF5Exporter(output_dir = dir, filename_prefix = "f_", export_grid = true), model, 1)
+    @test h5attr(path, "grid", "n_fields") == 6
+    for (i, ps) in enumerate(model.particle_sets)
+        v, _ = S.extract_velocities(model.grid, ps, model.shapefunction, i)
+        @test h5read_all(path, "particles/ParticleSet$i")["velocity"] == reduce(hcat, v)
+    end
+    restored = S.model_to_cpu(model)
+    @test restored.grid.fracture.masks == model.grid.fracture.masks
+    rm(dir; recursive = true, force = true)
+end
+
 @testset "JLD2 snapshot continues the run" begin
     dir      = mktempdir()
-    model    = colliding_blocks(; transfer = PolyPIC(), grid_type = SparseGrid)
-    run!(model, 5)
-    path     = write_output(S.JLD2Exporter(output_dir = dir, filename_prefix = "snap_"), model, 5)
-    restored = JLD2.load(path, "model")
-    run!(model, 5)
-    run!(restored, 5)
-    # identical up to the (thread order dependent) rounding of the atomic adds
-    @test restored.t ≈ model.t rtol = 1e-14
-    @test maximum(norm.(all_positions(restored) .- all_positions(model))) < 1e-12
+    for contact in (NoContact(), BardenhagenContact(μ = 0.3))
+        model    = colliding_blocks(; transfer = PolyPIC(), grid_type = SparseGrid, contact)
+        run!(model, 5)
+        path     = write_output(S.JLD2Exporter(output_dir = dir, filename_prefix = "snap_"), model, 5)
+        restored = JLD2.load(path, "model")
+        run!(model, 5)
+        run!(restored, 5)
+        # identical up to the (thread order dependent) rounding of the atomic adds
+        @test restored.t ≈ model.t rtol = 1e-14
+        @test maximum(norm.(all_positions(restored) .- all_positions(model))) < 1e-12
+    end
     rm(dir; recursive = true, force = true)
 end

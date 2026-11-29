@@ -106,13 +106,6 @@ end
 # ---------------------------------------------------------------------------- #
 #                 Conservation laws and grid type equivalence                  #
 # ---------------------------------------------------------------------------- #
-"Momentum of particle set i, with the particle velocities interpolated from the grid (G2P)."
-function set_momentum(model, i)
-    ps   = model.particle_sets[i]
-    v, _ = S.extract_velocities(model.grid, ps, model.shapefunction)
-    return sum(ps.particles.mass .* V3.(v))
-end
-
 @testset "Conservation, DenseGrid ≡ SparseGrid: $(nameof(typeof(tr)))(heating=$(S.transfer_heating(tr)))" for
         tr in (APIC(), PolyPIC(heating = true))
 

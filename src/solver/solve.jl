@@ -60,7 +60,12 @@ function step!(model::MPMModel)
 
     dt_new = min(courant_timestep(model), model.t_max - model.t)
 
-    grid_kick!(model.grid, T(0.5)*(dt + dt_new))
+    # Contact between the fields of a MultiFieldGrid (src/contact.jl): the impact on the
+    # momentum of the P2G, then the contact force on the kicked momentum (before the walls)
+    dt_kick = T(0.5)*(dt + dt_new)
+    apply_contact!(model.contact, model.grid, model.transfer, BeforeKick())
+    grid_kick!(model.grid, dt_kick)
+    apply_contact!(model.contact, model.grid, model.transfer, AfterKick(dt_kick))
 
     # Apply boundary conditions to the new grid
     apply_boundary_condition!(model.boundary_condition, model.grid)
@@ -76,7 +81,7 @@ end
 
 
 function solve!(model::MPMModel, setup::SimulationSetup)
-    T = eltype(model.grid.state_read.mass)
+    T = typeof(model.t)
 
     t_start = model.t
     
