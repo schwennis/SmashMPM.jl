@@ -183,8 +183,13 @@ end
 
     # heat, shared by mass (ΔE assigned once: the closure below must not capture a
     # reassigned variable, GPU / no boxing)
-    ΔE = stage isa AfterKickNode ? _friction_work(pairs, data, λt, mv, SVector{N, SVector{3, T}}(stage.p_before), pv) :
-                                   _kinetic_loss(m, p, p_new, v_cm, cut)
+    # AfterKick: the friction work of the sliding pairs (Nairn et al. 2018, see
+    # _friction_work), at most the kinetic energy that the correction removes at
+    # this node (safety bound: the contact never books more heat than it removes)
+    ΔE = stage isa AfterKickNode ?
+         min(_friction_work(pairs, data, λn, λt, mv, SVector{N, SVector{3, T}}(stage.p_before), pv),
+             max(_kinetic_loss(m, p, p_new, v_cm, cut), zero(T))) :
+         _kinetic_loss(m, p, p_new, v_cm, cut)
     heat = map(m_f -> ΔE * (m_f / M), m)
     return p_new, heat
 end
@@ -200,18 +205,36 @@ end
     return sum(dE)
 end
 
-# contact force: only the friction work, W = Σ_pairs λ_t · v̄_rel,t with the slip of the
-# step v̄_rel = ½ (v_rel,before + v_rel,final), v_rel = v_a - v_b (before: the state
-# before the kick, which satisfies the contact as the final one; the kicked state
-# carries the reaction velocities of the edge nodes).
-@inline function _friction_work(pairs, data, λt, mv, pv0::SVector{N, SVector{3, T}}, pv::SVector{N, SVector{3, T}}) where {N, T}
-    W = zero(T)
+# Contact force: only the friction work of SLIDING pairs, after Nairn, Bardenhagen &
+# Smith (2018), Comput. Part. Mech. 5, 285-296, Eqs. 27, 33-36:
+#
+#   sliding    |λ_t| at the Coulomb limit μ λ_n; sticking pairs give no heat (their
+#              final slip is zero; λ_t then mostly is the reaction to the kick, which
+#              is no dissipation)
+#   J          = |λ_t|, friction impulse of the step, direction t = λ_t / J (the slip of a
+#              relative to b)
+#   s_f, s_s   slip speed along t at the end of the step and before the kick
+#              (v_rel = v_a - v_b; the state before the kick is the start of the step)
+#   W          = J ½ (s_s + s_f)            sliding during the whole step (s_s > 0)
+#              = J s_f² / (2 (s_f - s_s))   sliding starts within the step (s_s ≤ 0)
+#
+# Every term is ≥ 0. The earlier W = λ_t · ½ (v_before + v_final) also counted sticking
+# pairs, where λ_t contains the reaction m_red Δv_kick: the cross term with the slip
+# before the kick has either sign and created energy at nodes with a small field mass.
+@inline function _friction_work(pairs, data, λn, λt, mv, pv0::SVector{N, SVector{3, T}}, pv::SVector{N, SVector{3, T}}) where {N, T}
+    W   = zero(T)
+    tol = one(T) - sqrt(eps(T))
     for q in 1:length(pairs)
-        active, n = data[q][1], data[q][2]
+        active, n, m_red, μ = data[q]
         active || continue
+        J = norm(λt[q])
+        (J > zero(T)) & (J >= tol * μ * λn[q]) || continue    # sticking or no friction
         a, b = pairs[q]
-        v̄  = T(0.5) * ((pv0[a] + pv[a]) / mv[a] - (pv0[b] + pv[b]) / mv[b])
-        W += dot(λt[q], v̄ - dot(v̄, n) * n)
+        t   = λt[q] / J
+        s_f = dot(pv[a]  / mv[a] - pv[b]  / mv[b], t)
+        s_s = dot(pv0[a] / mv[a] - pv0[b] / mv[b], t)
+        s_f > zero(T) || continue
+        W += s_s > zero(T) ? J * T(0.5) * (s_s + s_f) : J * s_f^2 / (2 * (s_f - s_s))
     end
-    return max(W, zero(T))
+    return W
 end

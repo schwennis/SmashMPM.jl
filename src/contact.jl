@@ -20,10 +20,13 @@
 #               other. Every field sees a free surface at the contact, so its
 #               stress accelerates the edge nodes (small mass) towards the other
 #               body; removing that velocity is the reaction force, not
-#               dissipation. Only the friction work is heat here, with the slip
-#               velocity of the step: the mean of the state before the kick
-#               (p - dt_kick f, after the first correction) and the final state.
-#               Both satisfy the contact; the kicked state does not.
+#               dissipation. Only the friction work of SLIDING contacts is heat
+#               here (Nairn, Bardenhagen & Smith 2018): friction impulse times the
+#               slip speed of the step, from the state before the kick
+#               (p - dt_kick f, after the first correction) to the final state.
+#               Sticking contacts give no heat: their impulse is mostly the
+#               reaction to the kick. The heat is bounded by the kinetic energy the
+#               correction removes at the node.
 #
 # With a single correction after the kick, the removed edge velocities were booked
 # as heat every step while the compression energy stayed in the material: the

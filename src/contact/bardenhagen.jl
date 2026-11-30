@@ -93,41 +93,69 @@ contact_normals(c::BardenhagenContact) = c.normals
     R  = sum(dp)
     p_new = map((m_b, p_b, dp_b) -> p_b + dp_b - (m_b / M) * R, m, p, dp)
 
+    # kinetic energy lost per field by this correction, relative to the (unchanged) v_cm
+    loss = map(m, p, p_new) do m_b, p_b, pn_b
+        m_b > cut || return zero(T)
+        a = p_b  / m_b - v_cm
+        b = pn_b / m_b - v_cm
+        T(0.5) * m_b * (dot(a, a) - dot(b, b))
+    end
+
     heat = if stage isa AfterKickNode
-        # contact force: only the friction work, with the slip of the step (mean of the
-        # state before the kick and the final state, both satisfy the contact)
-        W = _friction_work(m, corr, stage.p_before, p_new, cut)
+        # contact force: only the friction work of the sliding fields (Nairn et al. 2018,
+        # see _friction_work), at most the kinetic energy that the correction removes at
+        # this node (safety bound: the contact never books more heat than it removes)
+        W = min(_friction_work(m, corr, stage.p_before, p_new, cut), max(sum(loss), zero(T)))
         map(m_b -> W * (m_b / M), m)
     else
-        # impact: the kinetic energy lost per field, relative to the (unchanged) v_cm
-        map(m, p, p_new) do m_b, p_b, pn_b
-            m_b > cut || return zero(T)
-            a = p_b  / m_b - v_cm
-            b = pn_b / m_b - v_cm
-            T(0.5) * m_b * (dot(a, a) - dot(b, b))
-        end
+        # impact: the kinetic energy lost per field
+        loss
     end
     return p_new, heat
 end
 
-# Friction work W = -Σ_b J_t,b · ½ (v_b,before + v_b,final), J_t,b: tangential part
-# (w.r.t. n_b) of the impulse of field b. Σ_b J_t,b = 0 (two fields): frame invariant.
+# Friction work of the sliding fields after Nairn, Bardenhagen & Smith (2018),
+# Comput. Part. Mech. 5, 285-296, Eqs. 27, 33-36, per field b against the rest of
+# the node (slip relative to the centre of mass velocity of the node):
+#
+#   sliding    Coulomb limit reached (_bardenhagen_dv); sticking fields give no heat
+#              (final slip zero; their impulse is mostly the reaction to the kick)
+#   J          = |J_t,b|, tangential friction impulse, direction t = slip of b
+#   s_f, s_s   slip speed along t at the end of the step and before the kick, relative
+#              to the centre of mass velocity of the respective state
+#   W_b        = J ½ (s_s + s_f)            sliding during the whole step (s_s > 0)
+#              = J s_f² / (2 (s_f - s_s))   sliding starts within the step (s_s ≤ 0)
+#
+# For two fields Σ_b W_b = J × relative slip (the centre of mass terms cancel). Every
+# term is ≥ 0. The earlier W = -Σ_b J_t,b · ½ (v_before + v_final) also counted sticking
+# fields, whose impulse contains the reaction to the kick: the cross term with the slip
+# before the kick has either sign and created energy at nodes with a small field mass.
 @inline function _friction_work(m::NTuple{N, T}, corr, p_before, p_new, cut) where {N, T}
+    M  = sum(m)
+    v0 = sum(p_before) / M                  # centre of mass velocity before the kick
+    v1 = sum(p_new) / M                     # and at the end of the step
     w = map(m, corr, p_before, p_new) do m_b, cr, pb, pn
-        m_b > cut || return zero(T)
+        ((m_b > cut) & cr[3]) || return zero(T)
         dv, n = cr[1], cr[2]
-        Jt = m_b * (dv - dot(dv, n) * n)
-        -dot(Jt, T(0.5) * (pb + pn) / m_b)
+        Jt = m_b * (dv - dot(dv, n) * n)    # tangential impulse, against the slip of b
+        J  = norm(Jt)
+        J > zero(T) || return zero(T)
+        t   = -Jt / J
+        s_f = dot(pn / m_b - v1, t)
+        s_s = dot(pb / m_b - v0, t)
+        s_f > zero(T) || return zero(T)
+        s_s > zero(T) ? J * T(0.5) * (s_s + s_f) : J * s_f^2 / (2 * (s_f - s_s))
     end
-    return max(sum(w), zero(T))
+    return sum(w)
 end
 
 """
 Velocity correction of one field (Bardenhagen, Coulomb friction), zero if not in
-contact, and the normal n_b used (zero if not in contact).
+contact, the normal n_b used (zero if not in contact) and whether the field slides
+(Coulomb limit reached; only then the friction work is heat).
 """
 @inline function _bardenhagen_dv(m_b::T, p_b, g_b, g_sum, v_cm, μ::T, cut::T) where {T}
-    z = (zero(SVector{3, T}), zero(SVector{3, T}))
+    z = (zero(SVector{3, T}), zero(SVector{3, T}), false)
     m_b > cut || return z
 
     n  = 2 * g_b - g_sum                    # body b against the rest of the node
@@ -141,6 +169,6 @@ contact, and the normal n_b used (zero if not in contact).
 
     vt  = Δv - δ * n                        # tangential slip
     vtn = norm(vt)
-    vtn <= μ * δ && return -Δv, n                       # stick: move with the center of mass
-    return -(δ * n + (μ * δ / vtn) * vt), n             # slip: no approach, friction μ δ against the slip
+    vtn <= μ * δ && return -Δv, n, false                # stick: move with the center of mass
+    return -(δ * n + (μ * δ / vtn) * vt), n, true       # slip: no approach, friction μ δ against the slip
 end
