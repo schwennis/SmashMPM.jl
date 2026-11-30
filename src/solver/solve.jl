@@ -42,10 +42,41 @@ function format_sim_time(t::Real; digits::Int=4)
 end
 
 
-function step!(model::MPMModel)
-    T = typeof(model.t)
+"""
+    next_stop(t, Δ, t_max) -> t_stop
 
+Smallest stop time `k * Δ > t` (k integer), at most `t_max`. `Δ <= 0`: only `t_max`.
+Every stop is ONE product k * Δ, never a sum of intervals, so it carries no accumulated
+rounding error. floor(t/Δ) can be off by one through rounding: corrected in both directions.
+"""
+function next_stop(t::T, Δ::T, t_max::T) where {T}
+    Δ > zero(T) || return t_max
+    k = floor(t / Δ)
+    while k * Δ <= t
+        k += one(T)
+    end
+    while k > one(T) && (k - one(T)) * Δ > t
+        k -= one(T)
+    end
+    return min(k * Δ, t_max)
+end
+
+
+"""
+    step!(model, Δ = 0) -> dt
+
+One time step with the already known `dt = model.dt_previous`. The step size of the
+*following* step is limited such that it does not cross the next stop time (multiples of
+`Δ`, e.g. the export interval, and `t_max`). Returns the `dt` that was used.
+"""
+function step!(model::MPMModel, Δ = zero(typeof(model.t)))
+    T = typeof(model.t)
+    Δ = T(Δ)
+
+    # dt was chosen at the end of the previous step with the same Δ: it ends at the
+    # latest on this stop
     dt = model.dt_previous
+    t_stop = next_stop(model.t, Δ, model.t_max)
 
     # G2P2G step, reads from state read and writes to state_write
     g2p2g!(model, dt)
@@ -55,10 +86,17 @@ function step!(model::MPMModel)
 
     # Apply external forces to the grid
     apply_external_forces!(model.external_force, model.grid, dt)
-    # Update simulation time
-    model.t += dt 
 
-    dt_new = min(courant_timestep(model), model.t_max - model.t)
+    # Update simulation time. t + (t_stop - t) can miss t_stop by an ulp: snap onto it,
+    # so the stop is hit exactly and the rounding error of the summed dt is reset there.
+    t_new = model.t + dt
+    model.t = abs(t_new - t_stop) <= 4 * eps(t_stop) ? t_stop : t_new
+
+    # Next dt: Courant step, limited to the next stop. Less than two steps to go: two
+    # equal steps instead of a full step plus a tiny remainder. At t_max: rest = 0.
+    rest = next_stop(model.t, Δ, model.t_max) - model.t
+    dt_c = courant_timestep(model)
+    dt_new = rest <= dt_c ? rest : rest < 2 * dt_c ? rest / 2 : dt_c
 
     # Contact between the fields of a MultiFieldGrid (src/contact.jl): the impact on the
     # momentum of the P2G, then the contact force on the kicked momentum (before the walls)
@@ -69,7 +107,7 @@ function step!(model::MPMModel)
 
     # Apply boundary conditions to the new grid
     apply_boundary_condition!(model.boundary_condition, model.grid)
-    
+
     # Reset grid for next step, swaps read <-> write and rebuilds tile maps
     grid_reset!(model.grid, model.particle_sets, model.shapefunction)
 
@@ -82,27 +120,35 @@ end
 
 function solve!(model::MPMModel, setup::SimulationSetup)
     T = typeof(model.t)
+    exporting = !(setup.exporter isa NoExporter)
+
+    # export times k * Δ are stops of the time stepping (Δ = 0: only t_max)
+    Δ = exporting ? T(setup.export_time_interval) : zero(T)
+    exporting && Δ <= zero(T) && throw(ArgumentError("export_time_interval must be positive, got $Δ"))
+
+    # The first dt comes from build_mpm_model and is already in the half kick, so it must
+    # not be shortened here. It only crosses the first export if dt > Δ (dt_max <= Δ avoids that).
+    model.t + model.dt_previous > next_stop(model.t, Δ, model.t_max) &&
+        @warn "First time step is longer than export_time_interval, the first export is missed. Set dt_max <= export_time_interval."
 
     t_start = model.t
-    
-    time_since_last_export = T(0.0)
     step = 0
-    
-    println("Exported output at time $(round(model.t, digits=4)) (step $step).     ")
+
+    println("Exported output at time $(format_sim_time(model.t)) (step $step).     ")
     write_output(setup.exporter, model, step, model.t)
-    
+
     real_time_start = time()
     while model.t < model.t_max
-        dt = step!(model)
-
-        time_since_last_export += dt
+        dt = step!(model, Δ)
         step += 1
 
-        if !(setup.exporter isa NoExporter) && (time_since_last_export >= setup.export_time_interval || model.t ≈ model.t_max)
+        # step! snaps the time exactly onto the stops, so == is the right comparison
+        on_export = model.t == model.t_max || (Δ > zero(T) && model.t == round(model.t / Δ) * Δ)
+
+        if exporting && on_export
             elapsed_real_time = time() - real_time_start
             eta_seconds = elapsed_real_time / (model.t - t_start) * (model.t_max - model.t)
 
-            time_since_last_export = T(0.0)
             write_output(setup.exporter, model, step, model.t)
             println("Exported output at time $(format_sim_time(model.t)) (step $step, current dt: $(format_sim_time(dt))). eta: $(format_eta(eta_seconds))")
             flush(stdout)

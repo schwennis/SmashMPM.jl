@@ -39,6 +39,7 @@ const TEST_FILES = [
     "simulation",
     "contact",
     "fracture_contact",
+    "friction_heat",
     "export",
 ]
 const SELECTED = isempty(ARGS) ? TEST_FILES : filter(f -> f in ARGS, TEST_FILES)
