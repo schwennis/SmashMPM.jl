@@ -38,7 +38,7 @@ function model_to_cpu(model::MPMModel)
         SoAParticleSet(
             adapt(Array, p_set.particles), 
             adapt(Array, p_set.particles_buffer),
-            p_set.material
+            adapt(Array, p_set.material)
         )
     end
 
