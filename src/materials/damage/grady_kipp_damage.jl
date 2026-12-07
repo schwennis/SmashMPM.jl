@@ -24,6 +24,9 @@
 #   The crack density D grows as above, but the stress is degraded with an "acting"
 #   damage D_act that relaxes towards D with the time constant τ = lag Δx / c:
 #       D_act,{n+1} = D_act,n + (D_{n+1} - D_act,n) (1 - exp(-Δt / τ))
+#   D_act acts on everything that concerns the stress: the deviator (degradation), the
+#   tensile pressure, `is_fractured`, and yield surfaces that contain D (Collins, Lundborg)
+#   through `strength_damage`. `damage_variable` (export, fracture contact) is D.
 #   A particle whose flaws are activated keeps (part of) its load for ~τ instead of
 #   dropping it within the step in which its trial stress crossed the thresholds.
 #   Without it (lag = 0, D_act = D) the release is instantaneous; at CFL ~ 0.4 a
@@ -172,6 +175,7 @@ end
 
 
 damage_variable(st::GradyKippState) = st.D
+@inline strength_damage(st::GradyKippState) = st.D_act     # the strength follows the delayed response
 
 # Everything that concerns the stress uses the acting damage D_act
 @inline degradation(::GradyKippDamage, st::GradyKippState) = one(st.D_act) - st.D_act
@@ -181,22 +185,23 @@ damage_variable(st::GradyKippState) = st.D
 
 
 # Relaxation of the acting damage towards D with τ = lag dx / c (exact for constant D)
-@inline function relax_acting_damage(dm::GradyKippDamage, D_act::T, D::T, kin::Kinematics{T}, c) where {T}
+@inline function relax_acting_damage(dm, D_act::T, D::T, kin, c) where {T}
     iszero(dm.lag) && return D
     D_act >= D && return D
-    τ = dm.lag * kin.dx / max(T(c), eps(T))
-    return D_act + (D - D_act) * (one(T) - exp(-kin.dt / τ))
+    τ = dm.lag * T(kin.dx) / max(T(c), eps(T))
+    return D_act + (D - D_act) * (one(T) - exp(-T(kin.dt) / τ))
 end
 
-@inline function update_damage(dm::GradyKippDamage, st::GradyKippState{T}, s, _pl, th,
-                               kin::Kinematics{T}, c) where {T}
+# s is the ACTING deviator (degraded with D_act by the pipeline, or limited by a yield
+# surface that contains D); ε = σ_max / ((1 - D_act) E) as in Benz & Asphaug.
+@inline function update_damage(dm::GradyKippDamage, st::GradyKippState{T}, s, Δεp, ctx) where {T}
     n_f = st.n_flaws
     n_f > zero(Int32) || return st                      # flawless particle
+    kin, c = ctx.kin, ctx.c
 
-    # local tensile strain of the (already damaged) particle, with the damage that acts
-    # on the stress
+    # local tensile strain of the (already damaged) particle
     g     = degradation(dm, st)
-    σ     = g * s - degrade_pressure(dm, st, T(th.p)) * I
+    σ     = s - degrade_pressure(dm, st, T(ctx.p)) * I
     ε_eff = max_principal_stress(σ) / (max(g, eps(T)) * dm.E)
 
     D = st.D

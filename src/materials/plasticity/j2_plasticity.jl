@@ -1,46 +1,40 @@
 # ---------------------------------------------------------------------------- #
 #                                 J2Plasticity                                 #
 # ---------------------------------------------------------------------------- #
-# As described in Simo and Hughes, "Computational Inelasticity", 1998, Section 2.2
-@kwdef struct J2Plasticity{T<:Real} <: AbstractPlasticity
-    σ_y0::T             # initial yield stress
-    H::T = zero(σ_y0)   # linear hardening modulus
+# Von Mises plasticity with linear isotropic hardening (Simo & Hughes 1998, Sec. 2.2)
+#       σ_vM ≤ σ_y0 + H εp     ⇔     √J2 ≤ Y = (σ_y0 + H εp) / √3
+# as a strength of YieldPlasticity. With radial return the first Newton step of the
+# generic return map is the closed form of Simo & Hughes (Box 3.1).
+
+"""
+    VonMisesStrength{T}(σ_y0, H)
+
+Pressure independent strength with linear hardening. `σ_y0`, `H` are given in the
+von Mises (uniaxial) convention; `yield_strength` returns the shear strength
+Y = θ (σ_y0 + H εp) / √3. Damage acts through the deviator degradation.
+"""
+struct VonMisesStrength{T} <: AbstractStrength{T}
+    σ_y0::T         # initial (uniaxial) yield stress
+    H::T            # linear hardening modulus (uniaxial)
 end
 
-struct J2PlasticState{T}
-    eps_p::T             # equivalent plastic strain
+@inline function yield_strength(s::VonMisesStrength, p::T, εp::T, D::T, θ::T) where {T}
+    k = θ / sqrt(T(3))
+    return k * (T(s.σ_y0) + T(s.H) * εp), zero(T), k * T(s.H)
 end
 
+"""
+    J2Plasticity(; σ_y0, H = 0)
+    J2Plasticity{T}(; σ_y0, H = 0)
 
-init_state(::J2Plasticity{T}) where {T} = J2PlasticState(zero(T))
-equivalent_plastic_strain(st::J2PlasticState) = st.eps_p
-damage_variable(::J2PlasticState) = false
+Von Mises plasticity with linear isotropic hardening (radial return, no softening).
+Alias of `YieldPlasticity{VonMisesStrength{T}, RadialReturn, NoSoftening}`.
+"""
+const J2Plasticity{T} = YieldPlasticity{VonMisesStrength{T}, RadialReturn, NoSoftening}
 
+J2Plasticity{T}(; σ_y0, H = zero(σ_y0)) where {T} =
+    YieldPlasticity(VonMisesStrength{T}(T(σ_y0), T(H)), RadialReturn(), NoSoftening())
+J2Plasticity(; σ_y0, H = zero(σ_y0)) = J2Plasticity{float(promote_type(typeof(σ_y0), typeof(H)))}(; σ_y0, H)
 
-
-@inline function return_map(pl::J2Plasticity, st::J2PlasticState, s_tr::SMatrix{3,3,T,9},
-                            μ, _th, _kin::Kinematics{T}) where {T}
-    # Material parameters in textbook notation, in the precision of the kinematics
-    σ_Y = T(pl.σ_y0)                    # initial yield stress
-    K′  = T(pl.H)                       # isotropic hardening modulus
-    α_n = T(st.eps_p)                   # equivalent plastic strain at t_n
-    sqrt_2_3 = sqrt(T(2) / T(3))
-
-    # 1. Check yield condition at the trial state
-    norm_s_tr = norm(s_tr)
-    f_tr = norm_s_tr - sqrt_2_3 * (σ_Y + K′ * α_n)
-
-    if f_tr <= zero(T)
-        return s_tr, st                 # elastic step: (•)_{n+1} = (•)_tr, Δγ = 0
-    end
-
-    # 2. Unit normal and consistency parameter
-    n  = s_tr / norm_s_tr
-    Δγ = f_tr / (2μ * (one(T) + K′ / (3μ)))
-
-    # 3. Update equivalent plastic strain and stress (np1 = n+1)
-    α_np1 = α_n + sqrt_2_3 * Δγ
-    s_np1 = s_tr - 2μ * Δγ * n
-
-    return s_np1, typeof(st)(α_np1)     # typeof keeps the stored state type
-end
+"State of J2Plasticity (alias of `PlasticState`; `J2PlasticState(εp)` sets ε_v = Q = 0)."
+const J2PlasticState = PlasticState

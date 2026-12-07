@@ -21,16 +21,24 @@ export AbstractMaterial, AbstractMaterialState, NoMaterialState     # Abstract t
 export material_model, soundspeed, initial_material_state, initial_material_states   # Material model interface
 export NeoHookean, LinearElastic                                    # hyperelastic materials
 export NoMaterialModel                                              # Debugging / Fallback
-export SolidMaterial, SolidMaterialState                            # Solid materials
+export SolidMaterial, SolidMaterialState, remake_state              # Solid materials
+export ConstitutiveContext, Kinematics                              # shared input of the components
+export AbstractEquationOfState, AbstractPorosity, AbstractElasticity # component slots
+export AbstractPlasticity, AbstractDamage, AbstractArtificialViscosity
 export init_state, init_states
 export update_eos
 export MurnaghanEOS, MurnaghanState                                 # Murnaghan EOS
 export TillotsonEOS, TillotsonState                                 # Tillotson EOS
 export HypoElasticity, HyperElasticity     # Hypoelastic strength model
 export HypoElasticState, HyperElasticState    # Hyperelastic strength model
-export BulkViscosity
-export J2Plasticity, J2PlasticityState
-export GradyKippDamage, GradyKippState
+export BulkViscosity, NoViscosity
+export NoPorosity, EpsilonAlphaPorosity, DistensionState            # porosity
+export NullPlasticity, YieldPlasticity, PlasticState                # plasticity framework
+export AbstractStrength, VonMisesStrength, CollinsStrength, LundborgYanStrength
+export RadialReturn, DilatantFlow, NoSoftening, PlasticHeatSoftening, EnergySoftening
+export J2Plasticity, J2PlasticState, CollinsPlasticity, LundborgPlasticity   # presets
+export NoDamage, GradyKippDamage, GradyKippState, YanGradyKippDamage, YanGradyKippState
+export ShearDamage, ShearDamageState, CombinedDamage, CombinedDamageState
 # Material configs
 export Basalt, Iron, Aluminum, Nylon
 

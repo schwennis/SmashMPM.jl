@@ -2,406 +2,226 @@
 #                            Modular Solid Material                            #
 # ---------------------------------------------------------------------------- #
 #
-# Here, the material model consists of a set of modular components:
-#   Component       Type                        
-#   EOS             ::AbstractEquationOfState   
-#   Elasticity      ::AbstractElasticity        
-#   Plasticity      ::AbstractPlasticity        
-#   Damage          ::AbstractDamage            
-#   Viscosity       ::AbstractViscosity
+# A SolidMaterial is a fixed sequence of exchangeable components (slots):
 #
-# The material model does the following steps every time step, using the follwing structs
-#   0. material_model call with signature
-#       mat::SolidMaterial, st::SolidMaterialState, F, C, V0, m, dt
+#   slot          abstract type                   examples
+#   eos           AbstractEquationOfState         TillotsonEOS, MurnaghanEOS
+#   porosity      AbstractPorosity                NoPorosity, EpsilonAlphaPorosity
+#   elasticity    AbstractElasticity              HypoElasticity, HyperElasticity
+#   plasticity    AbstractPlasticity              NullPlasticity, YieldPlasticity
+#                                                 (J2Plasticity, CollinsPlasticity, LundborgPlasticity)
+#   damage        AbstractDamage                  NoDamage, GradyKippDamage, YanGradyKippDamage,
+#                                                 ShearDamage, CombinedDamage
+#   viscosity     AbstractArtificialViscosity     NoViscosity, BulkViscosity
 #
-#   1. Kinematics           F = regularize_deformation(damage, damage_state, F)   (fractured: J^{1/3} I)
-#                           kin = Kinematics(F, C, V0, m, dt)
-#   2. Thermodynamics       eos_0 = EoS(ρ_{n+1}, e_n);  th = thermo(eos, eos_0, e_n)   (time-consistent p for steps 4, 5)
-#   3. Elastic Predictor    s_tr, el_tr, G = elastic_trial(elasticity, elastic_state, kin)
-#   4. Plastic Corrector    s, pl = return_map(plasticity, plastic_state, s_tr, G, th, kin)
-#                           el = consistent_elastic_state(elasticity, el_tr, s, kin)
-#   5. Damage               dm = update_damage(damage, damage_state, s, pl_st, th, kin, st.c)
-#                           s = degradation(damage, dm) * s
-#   6. Viscosity            q = viscous_pressure(viscosity, kin, st.c)   (0 if fractured and J > 1)
-#   7. Energy Update (generic, per unit mass, ρ0 = m / V0)
-#        heat = [½(τ_n + τ_{n+1}) : D dt - (W_el,{n+1} - W_el,n)] / ρ0
-#        e    = e_n + heat - (½(p_n + p_{n+1}) + q) (J_{n+1} - J_n) / ρ0      (trapezoidal, implicit in p)
-#   8. EoS                  p = p(eos_0) + ∂p/∂e (e - e_n)   (correct_eos_energy; J > 1: c_b = c_0)
-#   9. Assembly of σ        σ = s - (p + q) * I
+# Coupling ("hub" instead of pairwise interfaces):
+#   The components never call each other. Before plasticity and damage run, the
+#   pipeline collects everything that is shared (p, K, α, D, εp, c, J, ρ, …) into one
+#   immutable `ConstitutiveContext` (solid/constitutive_context.jl). Volume changes
+#   of porosity, dilatancy or bulking reach the EoS through `volumetric_coupling`
+#   (solid/interface.jl). Adding a model therefore never requires changes in the
+#   other models or in this file.
 #
+# One step t_n -> t_{n+1} (material_model):
+#   1. Kinematics      F_r = regularize_deformation(damage, F) (fractured: J^{1/3} I), J, J_n, ρ
+#   2. Porosity        α = update_porosity(porosity, …)                  (ε-α: α(ln J))
+#   3. Thermodynamics  (f_ρ, f_p, Δp) = coupling(porosity_{n+1}, plasticity_n, damage_n)
+#                      p_s, c_b, ∂p_s/∂e = EoS(f_ρ ρ, e_n),   p = p_s / f_p + Δp
+#                      -> ctx = ConstitutiveContext(kin, J, J_n, ρ0, ρ, ρ_e, α, e_n, p, K, θ, c_n, D_n, εp_n)
+#                         (D_n = strength_damage: the ACTING damage of models with a lag)
+#   4. Elastic trial   s_tr, el_tr, G = elastic_trial(elasticity, el_n, kin)
+#   5. Plasticity      s, pl = return_map(plasticity, pl_n, s_tr, G, ctx)
+#                      el    = consistent_elastic_state(elasticity, el_tr, s, kin)
+#   6. Recoupling      plastic volume change (dilatancy) changed (f_ρ, f_p, Δp): EoS again
+#   7. Damage          dm = update_damage(damage, dm_n, g_n s, Δεp, ctx),   s = g s
+#                      (g = 1 if the yield surface already contains D)
+#   8. Viscosity       q = viscous_pressure(viscosity, kin, c_n)   (0 in expanded fragments)
+#   9. Energy          heat = [½(τ_n + τ_{n+1}) : D dt - ΔW_el] / ρ0
+#                      e    = e_n + heat - (½(p_n + p_{n+1}) + q)(J - J_n) / ρ0   (trapezoidal, implicit in p)
+#  10. EoS correction  p_{n+1} = degrade_pressure(damage, (p_s + ∂p_s/∂e Δe) / f_p + Δp_{n+1})
+#  11. Assembly        σ = s - (p + q) I,   c = √(c_b² + g 4G / (3ρ))
 #
-# This is done so new models can be implemented via the functions concerning its slots.
-# Coupling is done via accessors to prevent crashes due to different implementations of variables:
-#   - pressure(eos_state)
-#   - equivalent_plastic_strain(plastic_state)
-#   - damage_variable(damage_state)
-#   - thermo(eos, st, e)
+# Steps 9-11 are generic: they only use the interface functions, so they are
+# correct for every combination of components.
 # ---------------------------------------------------------------------------- #
 
-# Abstract Types
-abstract type AbstractEquationOfState end
-abstract type AbstractEoSState end
-
-abstract type AbstractElasticity end
-
-abstract type AbstractPlasticity end
-
-abstract type AbstractDamage end
-
-abstract type AbstractArtificialViscosity end
-
-
-# Empty Singleton stateless models
-struct NullState end
-
-
-
-# ---------------------------------------------------------------------------- #
-#                                  Kinematics                                  #
-# ---------------------------------------------------------------------------- #
-struct Kinematics{T}
-    F::SMatrix{3, 3, T, 9}
-    C::SMatrix{3, 3, T, 9}
-    V0::T
-    m::T
-    dt::T
-    dx::T
-end
-
-
-# ---------------------------------------------------------------------------- #
-#                           Interfaces and fallbacks                           #
-# ---------------------------------------------------------------------------- #
-# State initialisation ------------------------------------------------------- #
-"""
-    init_state(model_component)
-
-Initialize the state of a material component.
-
-# Arguments
-- `model_component`: The material component for which to initialize the state.
-
-# Returns
-- The initialized state of the material component.
-"""
-@inline init_state(model_component) = _not_implemented(:init_state, model_component)
-
-"""
-    init_state(model_component, rng, n_p, V)
-
-Initialize the state of one of the `n_p` particles of a body with volume `V`.
-Overwrite this for components with randomly distributed initial states.
-"""
-init_state(model_component, rng, n_p, V) = init_state(model_component)
-
-"""
-    init_states(model_component, rng, n_p, V) -> (model_component, states)
-
-Initialize the states of ALL `n_p` particles of a body with volume `V` at once.
-Overwrite this for components whose initial states are coupled across the body
-(e.g. Grady-Kipp flaws after Benz & Asphaug). The returned component replaces the
-original one in the particle set (it may e.g. carry the sampled data).
-Default: independent `init_state(model_component, rng, n_p, V)` per particle.
-"""
-init_states(model_component, rng, n_p, V) =
-    (model_component, [init_state(model_component, rng, n_p, V) for _ in 1:n_p])
-
-
-# Equation of State ----------------------------------------------------------- #
-"""
-    update_eos(eos::AbstractEquationOfState, eos_state::AbstractEoSState, ρ, e) -> (eos_state_write, c_bulk)
-"""
-@inline update_eos(eos::AbstractEquationOfState, eos_state::AbstractEoSState, ρ, e) = _not_implemented(:update_eos, eos)
-
-"""
-    update_eos_dpde(eos::AbstractEquationOfState, eos_state::AbstractEoSState, ρ, e) -> (eos_state_write, c_bulk, ∂p/∂e|_ρ)
-
-Like `update_eos`, but additionally returns the derivative of the pressure with respect
-to the specific internal energy at constant density. It is used to solve the implicit
-trapezoidal energy update. Default: ∂p/∂e = 0 (exact for barotropic EoS like Murnaghan).
-"""
-@inline function update_eos_dpde(eos::AbstractEquationOfState, eos_state::AbstractEoSState, ρ, e)
-    st, c = update_eos(eos, eos_state, ρ, e)
-    return st, c, zero(e)
-end
-
-"""
-    correct_eos_energy(eos, eos_state_ref, ρ, e_new, dpde, Δe) -> eos_state_write
-
-EoS state at the energy `e_new = e_ref + Δe` (density ρ unchanged), starting from the state
-`eos_state_ref` that was evaluated at `e_ref` (here: the old energy e_n at the new density).
-Default: exact re-evaluation with `update_eos`. EoS with a cheap alternative overwrite it:
-linearization p + ∂p/∂e Δe (Tillotson) or reuse of the state (Murnaghan, p independent of e).
-"""
-@inline correct_eos_energy(eos::AbstractEquationOfState, st, ρ, e_new, dpde, Δe) = first(update_eos(eos, st, ρ, e_new))
-
-"""
-    reference_soundspeed(eos::AbstractEquationOfState) -> c_bulk in reference configuration
-"""
-@inline reference_soundspeed(eos::AbstractEquationOfState) = _not_implemented(:reference_soundspeed, eos)
-
-"""
-    pressure(eos_state::AbstractEoSState) -> p
-Overwrite this function if the eos state has no field `p`
-"""
-@inline pressure(eos_state::AbstractEoSState) = eos_state.p
-
-"""
-    thermo(eos::AbstractEquationOfState, eos_state::AbstractEoSState, e) -> (p, T)
-Thermodynamics interface for EoS. If EoS has temparature, overwrite this function to return the temperature. 
-Otherwise, return zero.
-"""
-@inline thermo(::AbstractEquationOfState, eos_state::AbstractEoSState, e) = (p = pressure(eos_state), T = zero(e))
-
-
-# Elasticity --------------------------------------------------------------- #
-"""
-    elastic_trial(el::AbstractElasticity, el_state, kin::Kinematics) -> (s_tr, el_tr, G)
-Performs a trial update of the elastic state.
-Returns:
-- `s_tr`: trial stress
-- `el_tr`: trial elastic state
-- `G`: effective shear modulus for return mapping
-"""
-@inline elastic_trial(el::AbstractElasticity, el_state, kin::Kinematics) = _not_implemented(:elastic_trial, el)
-
-"""
-    consistent_elastic_state(el::AbstractElasticity, el_tr, s, kin::Kinematics) -> el_state
-Performs a consistent update of the elastic state after plastic correction.
-Returns:
-- `el_state`: the consistent elastic state.
-"""
-@inline consistent_elastic_state(el::AbstractElasticity, el_tr, s, kin::Kinematics) = _not_implemented(:consistent_elastic_state, el)
-
-"""
-    shear_modulus(el::AbstractElasticity) -> G0
-Returns:
-- `G0`: shear modulus in the reference configuration.
-"""
-@inline shear_modulus(el::AbstractElasticity) = _not_implemented(:shear_modulus, el)
-
-
-
-"""
-    kirchhoff_deviator(el::AbstractElasticity, el_state, J) -> τ'
-Returns:
-- `τ'`: deviatoric Kirchhoff stress J s of the (undegraded) elastic state, `J = det F`.
-Needed for the trapezoidal deviatoric work ½(τ_n + τ_{n+1}) : D dt.
-"""
-@inline kirchhoff_deviator(el::AbstractElasticity, el_state, J) = _not_implemented(:kirchhoff_deviator, el)
-
-"""
-    elastic_energy(el::AbstractElasticity, el_state, J) -> W_el
-Returns:
-- `W_el`: stored (undegraded) elastic shear energy per unit REFERENCE volume.
-The plastic heat is the deviatoric work minus the change of this energy.
-"""
-@inline elastic_energy(el::AbstractElasticity, el_state, J) = _not_implemented(:elastic_energy, el)
-
-
-# Plasticity --------------------------------------------------------------- #
-"""
-    return_map(pl::AbstractPlasticity, pl_state, s_tr, G, thermo, kin::Kinematics) -> s, pl_state_write
-Performs the return mapping algorithm for plasticity.
-Returns:
-- `s`: the updated stress after plastic correction.
-- `pl_state_write`: the updated plastic state.
-"""
-@inline return_map(pl::AbstractPlasticity, pl_state, s_tr, G, thermo, kin::Kinematics) = _not_implemented(:return_map, pl)
-
-# State accessors for plasticity, false if not implemented
-@inline equivalent_plastic_strain(::NullState) = false
-@inline damage_variable(::NullState) = false
-
-
-# Damage --------------------------------------------------------------- #
-"""
-    update_damage(damage::AbstractDamage, damage_state, s, pl_state, thermo, kin::Kinematics, c) -> damage_state_write
-`c` is the longitudinal wave speed of the previous time step.
-"""
-@inline update_damage(damage::AbstractDamage, damage_state, s, pl_state, thermo, kin::Kinematics, c) = _not_implemented(:update_damage, damage)
-
-"""
-    degradation(damage::AbstractDamage, damage_state) -> g ∈ [0,1]
-"""
-@inline degradation(damage::AbstractDamage, damage_state) = _not_implemented(:degradation, damage)
-
-"""
-    degrade_pressure(damage::AbstractDamage, damage_state, p) -> p_degraded (Default: p)
-"""
-@inline degrade_pressure(damage::AbstractDamage, damage_state, p) = p
-
-"""
-    is_fractured(damage::AbstractDamage, damage_state) -> Bool (Default: false)
-True if the particle counts as completely destroyed (no shear and tensile strength left).
-Fractured particles get an isotropic F and no artificial viscosity in expansion (J > 1).
-"""
-@inline is_fractured(::AbstractDamage, damage_state) = false
-
-"""
-    fractured_max_J(damage::AbstractDamage) -> J_max (Default: 10)
-Upper bound for J = det F of fractured particles.
-"""
-@inline fractured_max_J(::AbstractDamage) = 10
-
-"""
-    regularize_deformation(damage::AbstractDamage, damage_state, F) -> F_reg
-
-For fractured particles F carries no information any more (no shear stress), but
-F_{n+1} = (I + C dt) F_n keeps multiplying with the noisy velocity gradient. For isolated
-fragments this grows exponentially until F is singular (det F = 0). Therefore F is
-replaced by the isotropic tensor with the same (bounded) volume ratio:
-    F_reg = J^{1/3} I,   J = clamp(det F, eps, J_max)
-Intact particles are returned unchanged.
-"""
-@inline function regularize_deformation(damage::AbstractDamage, damage_state, F::SMatrix{3,3,T,9}) where {T}
-    is_fractured(damage, damage_state) || return F
-    J = clamp(det(F), eps(T), T(fractured_max_J(damage)))   # det F <= 0 only after a CFL violation
-    return cbrt(J) * one(SMatrix{3,3,T,9})
-end
-
-
-# Artificial Viscosity --------------------------------------------------------------- #
-"""
-    viscous_pressure(viscosity::AbstractArtificialViscosity, kin::Kinematics, c) -> q
-"""
-@inline viscous_pressure(viscosity::AbstractArtificialViscosity, kin::Kinematics, c) = _not_implemented(:viscous_pressure, viscosity)
-
-
-
-# ---------------------------------------------------------------------------- #
-#                                  Null models                                 #
-# ---------------------------------------------------------------------------- #
-struct NullPlasticity <: AbstractPlasticity end
-@inline init_state(::NullPlasticity) = NullState()
-@inline return_map(::NullPlasticity, pl_state, s_tr, G, thermo, kin::Kinematics) = (s_tr, pl_state)
-
-
-struct NoDamage <: AbstractDamage end
-@inline init_state(::NoDamage) = NullState()
-@inline update_damage(::NoDamage, damage_state, s, pl_state, thermo, kin::Kinematics, c) = damage_state
-@inline degradation(::NoDamage, damage_state) = true    # true acts like type neutral 1
-
-struct NoViscosity <: AbstractArtificialViscosity end
-@inline viscous_pressure(::NoViscosity, kin::Kinematics, c) = zero(c)
-
+include("solid/constitutive_context.jl")
+include("solid/interface.jl")
 
 
 # ---------------------------------------------------------------------------- #
 #                                Composite types                               #
 # ---------------------------------------------------------------------------- #
-@kwdef struct SolidMaterial{T,
-                            EoS<:AbstractEquationOfState,
-                            EL<:AbstractElasticity,
-                            PL<:AbstractPlasticity,
-                            DM<:AbstractDamage,
-                            AV<:AbstractArtificialViscosity} <: AbstractMaterial
+struct SolidMaterial{T,
+                     EoS <: AbstractEquationOfState,
+                     PO  <: AbstractPorosity,
+                     EL  <: AbstractElasticity,
+                     PL  <: AbstractPlasticity,
+                     DM  <: AbstractDamage,
+                     AV  <: AbstractArtificialViscosity} <: AbstractMaterial
     eos::EoS
+    porosity::PO
     elasticity::EL
-    plasticity::PL = NullPlasticity()
-    damage::DM = NoDamage()
-    viscosity::AV = NoViscosity()
-    ρ::T
+    plasticity::PL
+    damage::DM
+    viscosity::AV
+    ρ::T            # bulk reference density (= ρ_s0 / α0 for porous material)
+end
+
+"""
+    SolidMaterial(; eos, elasticity, porosity = NoPorosity(), plasticity = NullPlasticity(),
+                  damage = NoDamage(), viscosity = NoViscosity(),
+                  ρ = reference_density(eos) / initial_distension(porosity))
+
+Modular solid. `ρ` is the BULK reference density; by default it follows from the
+solid density of the EoS and the initial distension, so that the undeformed porous
+body is stress free.
+"""
+function SolidMaterial(; eos, elasticity, porosity = NoPorosity(), plasticity = NullPlasticity(),
+                       damage = NoDamage(), viscosity = NoViscosity(), ρ = nothing)
+    ρ_s = reference_density(eos)
+    ρ_b = isnothing(ρ) ? oftype(ρ_s, ρ_s / initial_distension(porosity)) : ρ   # precision of the EoS
+    return SolidMaterial(eos, porosity, elasticity, plasticity, damage, viscosity, ρ_b)
 end
 
 # Components may hold arrays (Grady-Kipp flaws) that have to move to the device
 Adapt.@adapt_structure SolidMaterial
 
-@kwdef struct SolidMaterialState{T,
-                            EoSState<:AbstractEoSState,
-                            ELState,
-                            PLState,
-                            DMState} <: AbstractMaterialState
-    c::T
-    e::T
-    eos_state::EoSState
+Base.@kwdef struct SolidMaterialState{T, EoSState <: AbstractEoSState, POState, ELState, PLState, DMState} <: AbstractMaterialState
+    c::T                                # longitudinal wave speed
+    e::T                                # specific internal energy
+    eos_state::EoSState                 # state of the SOLID EoS (pure EoS pressure, not the bulk pressure)
+    porosity_state::POState = NullState()
     elastic_state::ELState
     plastic_state::PLState
     damage_state::DMState
 end
 
+"""
+    remake_state(st::SolidMaterialState; c, e, eos_state, porosity_state, elastic_state,
+                 plastic_state, damage_state)
+
+Copy of `st` with the given fields replaced.
+"""
+@inline remake_state(st::SolidMaterialState; c = st.c, e = st.e, eos_state = st.eos_state,
+                     porosity_state = st.porosity_state, elastic_state = st.elastic_state,
+                     plastic_state = st.plastic_state, damage_state = st.damage_state) =
+    SolidMaterialState(c, e, eos_state, porosity_state, elastic_state, plastic_state, damage_state)
+
+
+# ---------------------------------------------------------------------------- #
+#                                Initialisation                                #
+# ---------------------------------------------------------------------------- #
+"Wave speed of the reference state √(c_b² + 4 G0 / (3 ρ))."
+@inline reference_wavespeed(mat::SolidMaterial) =
+    sqrt(reference_soundspeed(mat.eos)^2 + 4shear_modulus(mat.elasticity) / (3mat.ρ))
 
 @inline function initial_material_state(mat::SolidMaterial{T}) where {T}
-    c_b = reference_soundspeed(mat.eos)
-    G0  = shear_modulus(mat.elasticity)
-    c0  = sqrt(c_b^2 + 4G0 / (3mat.ρ))
-    return SolidMaterialState(
-        c             = c0,
-        e             = zero(T),
-        eos_state     = init_state(mat.eos),
-        elastic_state = init_state(mat.elasticity),
-        plastic_state = init_state(mat.plasticity),
-        damage_state  = init_state(mat.damage),
-    )
+    return SolidMaterialState(T(reference_wavespeed(mat)), zero(T),
+                              init_state(mat.eos), init_state(mat.porosity), init_state(mat.elasticity),
+                              init_state(mat.plasticity), init_state(mat.damage))
 end
 
-function initial_material_state(mat::SolidMaterial, rng, n_p, V)
-    st = initial_material_state(mat)
-    return SolidMaterialState(
-        c             = st.c,
-        e             = st.e,
-        eos_state     = st.eos_state,
-        elastic_state = st.elastic_state,
-        plastic_state = init_state(mat.plasticity, rng, n_p, V),
-        damage_state  = init_state(mat.damage, rng, n_p, V),
-    )
+function initial_material_state(mat::SolidMaterial{T}, rng, n_p, V) where {T}
+    return SolidMaterialState(T(reference_wavespeed(mat)), zero(T),
+                              init_state(mat.eos, rng, n_p, V), init_state(mat.porosity, rng, n_p, V),
+                              init_state(mat.elasticity, rng, n_p, V), init_state(mat.plasticity, rng, n_p, V),
+                              init_state(mat.damage, rng, n_p, V))
 end
 
-# All particles of a body at once: plasticity and damage may be coupled across the body
-# (Grady-Kipp flaws), their returned components replace the ones of the material.
-function initial_material_states(mat::SolidMaterial, rng, n_p, V)
-    st0 = initial_material_state(mat)
-    plasticity, pl_states = init_states(mat.plasticity, rng, n_p, V)
-    damage,     dm_states = init_states(mat.damage, rng, n_p, V)
-    mat_body = SolidMaterial(; eos = mat.eos, elasticity = mat.elasticity, plasticity, damage,
-                             viscosity = mat.viscosity, ρ = mat.ρ)
-    states = [SolidMaterialState(c = st0.c, e = st0.e, eos_state = st0.eos_state,
-                                 elastic_state = st0.elastic_state,
-                                 plastic_state = pl_states[i], damage_state = dm_states[i])
-              for i in 1:n_p]
+# All particles of a body at once. Every stateful slot may couple its initial states
+# across the body (Grady-Kipp flaws) and return a new component instance.
+function initial_material_states(mat::SolidMaterial{T}, rng, n_p, V) where {T}
+    eos, eos_st = init_states(mat.eos, rng, n_p, V)
+    por, por_st = init_states(mat.porosity, rng, n_p, V)
+    el,  el_st  = init_states(mat.elasticity, rng, n_p, V)
+    pl,  pl_st  = init_states(mat.plasticity, rng, n_p, V)
+    dm,  dm_st  = init_states(mat.damage, rng, n_p, V)
+    mat_body = SolidMaterial(eos, por, el, pl, dm, mat.viscosity, mat.ρ)
+    c0       = T(reference_wavespeed(mat))
+    states   = [SolidMaterialState(c0, zero(T), eos_st[i], por_st[i], el_st[i], pl_st[i], dm_st[i])
+                for i in 1:n_p]
     return mat_body, states
 end
 
-@inline soundspeed(::SolidMaterial, mat_state::SolidMaterialState) = mat_state.c
 
-# Internal energy: heat of the transfer goes into e. It is added BEFORE the material
-# update, so the EoS of this step already sees it (p(ρ_{n+1}, e_n + Δe)).
+# ---------------------------------------------------------------------------- #
+#                 Material interface (solver, transfer, export)                #
+# ---------------------------------------------------------------------------- #
+@inline soundspeed(::SolidMaterial, st::SolidMaterialState) = st.c
+
+# Heat of the transfer goes into e BEFORE the material update, so the EoS of this
+# step already sees it (p(ρ_{n+1}, e_n + Δe)).
 has_internal_energy(::SolidMaterial) = true
 @inline internal_energy(::SolidMaterial, st::SolidMaterialState) = st.e
-@inline add_heat(::SolidMaterial, st::SolidMaterialState, Δe) =
-    SolidMaterialState(c = st.c, e = st.e + Δe, eos_state = st.eos_state,
-                       elastic_state = st.elastic_state, plastic_state = st.plastic_state,
-                       damage_state = st.damage_state)
+@inline add_heat(::SolidMaterial, st::SolidMaterialState, Δe) = remake_state(st; e = st.e + Δe)
 
-# Stored (degraded) elastic shear energy, the volumetric part is contained in e
+"""
+    deviator_degradation(mat, dm_state) -> g
+
+Factor of the deviatoric stress: g(D) of the damage model, or 1 if the yield
+surface of the plasticity model already contains the damage.
+"""
+@inline function deviator_degradation(mat::SolidMaterial, dm_state)
+    g = degradation(mat.damage, dm_state)
+    return damage_degrades_deviator(mat.plasticity) ? g : one(g)
+end
+
+# Stored (degraded) elastic shear energy; the volumetric part is contained in e
 @inline strain_energy(mat::SolidMaterial, st::SolidMaterialState, F) =
-    degradation(mat.damage, st.damage_state) * elastic_energy(mat.elasticity, st.elastic_state, det(F))
+    deviator_degradation(mat, st.damage_state) * elastic_energy(mat.elasticity, st.elastic_state, det(F))
 
 # Same regularization as in material_model (state of t_n), used for the stored F
 @inline regularize_deformation(mat::SolidMaterial, st::SolidMaterialState, F) =
     regularize_deformation(mat.damage, st.damage_state, F)
 
+"""
+    coupling(mat, por_state, pl_state, dm_state, T) -> (f_ρ, f_p, Δp)
+
+Combined `volumetric_coupling` of porosity, plasticity and damage in precision `T`:
+product of the factors, sum of the pressure contributions.
+"""
+@inline function coupling(mat::SolidMaterial, por_st, pl_st, dm_st, ::Type{T}) where {T}
+    fρ_a, fp_a, Δp_a = volumetric_coupling(mat.porosity, por_st)
+    fρ_b, fp_b, Δp_b = volumetric_coupling(mat.plasticity, pl_st)
+    fρ_c, fp_c, Δp_c = volumetric_coupling(mat.damage, dm_st)
+    return (T(fρ_a) * T(fρ_b) * T(fρ_c), T(fp_a) * T(fp_b) * T(fp_c), T(Δp_a) + T(Δp_b) + T(Δp_c))
+end
+
+"Bulk pressure of a stored state (EoS pressure with the volumetric coupling), degraded by the damage."
+@inline function bulk_pressure(mat::SolidMaterial{T}, st::SolidMaterialState) where {T}
+    _, f_p, Δp = coupling(mat, st.porosity_state, st.plastic_state, st.damage_state, T)
+    return degrade_pressure(mat.damage, st.damage_state, T(pressure(st.eos_state)) / f_p + Δp)
+end
+
+# Elastic expansion of the matrix: the EoS sound speed is unreliable there (cold
+# expanded Tillotson branch, Murnaghan cutoff) -> reference sound speed.
+@inline elastically_expanded(mat::SolidMaterial, ρ_e::T) where {T} = ρ_e < T(reference_density(mat.eos))
+
+"""
+    coupled_eos(mat, st, ρ, (f_ρ, f_p, Δp)) -> NamedTuple
+
+EoS at the NEW density with the OLD energy, with the volumetric coupling:
+ρ_e = f_ρ ρ, p = p_s(ρ_e, e_n) / f_p + Δp, and the bulk modulus K = ∂p/∂ln ρ_e.
+"""
+@inline function coupled_eos(mat::SolidMaterial, st::SolidMaterialState, ρ::T, (f_ρ, f_p, Δp)) where {T}
+    ρ_e = f_ρ * ρ
+    eos_0, c_b, dpde_s = update_eos_dpde(mat.eos, st.eos_state, ρ_e, st.e)
+    th  = thermo(mat.eos, eos_0, st.e)
+    c_K = elastically_expanded(mat, ρ_e) ? T(reference_soundspeed(mat.eos)) : T(c_b)
+    K   = ρ_e * c_K^2 / f_p
+    K   = isfinite(K) ? max(K, zero(T)) : zero(T)
+    return (; eos_0, c_b = T(c_b), dpde_s = T(dpde_s), ρ_e, p = T(th.p) / f_p + Δp, K,
+            temperature = T(th.T), f_ρ, f_p, Δp)
+end
 
 
 # ---------------------------------------------------------------------------- #
-#                         Material Model implementation                        #
+#                         Material model (the pipeline)                        #
 # ---------------------------------------------------------------------------- #
-#   1. Kinematics           F = regularize_deformation(damage, damage_state, F)   (fractured: J^{1/3} I)
-#                           kin = Kinematics(F, C, V0, m, dt)
-#   2. Thermodynamics       eos_0 = EoS(ρ_{n+1}, e_n);  th = thermo(eos, eos_0, e_n)   (time-consistent p for steps 4, 5)
-#   3. Elastic Predictor    s_tr, el_tr, G = elastic_trial(elasticity, elastic_state, kin)
-#   4. Plastic Corrector    s, pl = return_map(plasticity, plastic_state, s_tr, G, th, kin)
-#                           el = consistent_elastic_state(elasticity, el_tr, s, kin)
-#   5. Damage               dm = update_damage(damage, damage_state, s, pl_st, th, kin, st.c)
-#                           s = degradation(damage, dm) * s
-#   6. Viscosity            q = viscous_pressure(viscosity, kin, st.c)   (0 if fractured and J > 1)
-#   7. Energy Update (generic, per unit mass, ρ0 = m / V0)
-#        heat = [½(τ_n + τ_{n+1}) : D dt - (W_el,{n+1} - W_el,n)] / ρ0
-#        e    = e_n + heat - (½(p_n + p_{n+1}) + q) (J_{n+1} - J_n) / ρ0      (trapezoidal, implicit in p)
-#   8. EoS                  p = p(eos_0) + ∂p/∂e (e - e_n)   (correct_eos_energy; J > 1: c_b = c_0)
-#   9. Assembly of σ        σ = s - (p + q) * I
-@inline function material_model(mat::SolidMaterial, st::SolidMaterialState, F::SMatrix{3,3,T,9}, C::SMatrix{3,3,T,9}, V0::T, m::T, dt::T, dx::T) where T
-    I3 = one(SMatrix{3,3,T,9})
+@inline function material_model(mat::SolidMaterial, st::SolidMaterialState, F::SMatrix{3, 3, T, 9},
+                                C::SMatrix{3, 3, T, 9}, V0::T, m::T, dt::T, dx::T) where {T}
+    I3 = one(SMatrix{3, 3, T, 9})
 
     # 1. Kinematics
     # F = (I + C dt) F_n is the unregularized trial F, so J_n = det(F_n) is exact here.
@@ -412,103 +232,120 @@ has_internal_energy(::SolidMaterial) = true
     F_r    = regularize_deformation(mat.damage, st.damage_state, F)
     kin    = Kinematics(F_r, C, V0, m, dt, dx)
     J      = det(F_r)
-    ρ0     = m / V0                     # reference density of the particle
+    ρ0     = m / V0                                  # bulk reference density of the particle
     ρ      = ρ0 / J
-    D      = (kin.C + kin.C') * T(0.5)
+    D      = strain_rate(kin)
 
-    # 2. Thermodynamics
-    # th_n: pressure that acted during the step (energy update, trapezoidal rule).
-    # th:   pressure at the NEW density with the old energy, p(ρ_{n+1}, e_n). Strength and damage
-    #       are evaluated with the NEW deviator s_{n+1}, so they need a pressure of the same time
-    #       level. With p_n a particle that is compressed by a shock front in one step has s_{n+1} but
-    #       p = p_n ≈ 0: σ_max = s_max - p_n > 0 looks like tension and destroys it (D = 1).
-    #       This evaluation is also the start of the linearized energy update below (one EoS call).
-    th_n = thermo(mat.eos, st.eos_state, st.e)
-    eos_0, c_b, dpde = update_eos_dpde(mat.eos, st.eos_state, ρ, st.e)
-    th   = thermo(mat.eos, eos_0, st.e)
+    # 2. Porosity: distension of t_{n+1} from the kinematics and the old bulk pressure
+    _, f_p_n, Δp_n = coupling(mat, st.porosity_state, st.plastic_state, st.damage_state, T)
+    p_n_raw = T(pressure(st.eos_state)) / f_p_n + Δp_n                 # bulk pressure of t_n, undamaged
+    por_st  = update_porosity(mat.porosity, st.porosity_state, kin, J_n, p_n_raw)
 
-    # 3. Elastic Predictor
+    # 3. Thermodynamics at the NEW density with the old energy (time-consistent pressure
+    #    for strength and damage, start of the linearized energy update)
+    th  = coupled_eos(mat, st, ρ, coupling(mat, por_st, st.plastic_state, st.damage_state, T))
+    ctx = ConstitutiveContext{T}(kin, J, J_n, ρ0, ρ, th.ρ_e, T(distension(por_st)), st.e, th.p, th.K,
+                                 th.temperature, st.c, T(strength_damage(st.damage_state)),
+                                 T(equivalent_plastic_strain(st.plastic_state)))
+
+    # 4. Elastic predictor
     s_tr, el_tr, G = elastic_trial(mat.elasticity, st.elastic_state, kin)
 
-    # 4. Plastic Corrector
-    s, pl_st       = return_map(mat.plasticity, st.plastic_state, s_tr, G, th, kin)
-    el_st          = consistent_elastic_state(mat.elasticity, el_tr, s, kin)
+    # 5. Plastic corrector (on the undegraded deviator)
+    s, pl_st = return_map(mat.plasticity, st.plastic_state, s_tr, G, ctx)
+    el_st    = consistent_elastic_state(mat.elasticity, el_tr, s, kin)
+    Δεp      = T(equivalent_plastic_strain(pl_st)) - ctx.εp
 
-    # 5. Damage
-    g_n   = degradation(mat.damage, st.damage_state)
-    dm_st = update_damage(mat.damage, st.damage_state, s, pl_st, th, kin, st.c)
-    g     = degradation(mat.damage, dm_st)
+    # 6. Recoupling: the plastic state changed the volume of the matrix (dilatancy J_p)
+    #    -> EoS at the new elastic density. Linearized this is p* + K qψ Δλ, the pressure
+    #    correction of the return map. Skipped (no second EoS call) without volume change.
+    vc = coupling(mat, por_st, pl_st, st.damage_state, T)
+    if vc != (th.f_ρ, th.f_p, th.Δp)
+        th  = coupled_eos(mat, st, ρ, vc)
+        ctx = with_thermo(ctx, th.ρ_e, th.p, th.K, th.temperature)
+    end
+
+    # 7. Damage. It sees the deviator that acts with the damage of t_n; g = 1 if the
+    #    yield surface contains the damage (Collins, Lundborg-Yan).
+    g_n   = T(deviator_degradation(mat, st.damage_state))
+    dm_st = update_damage(mat.damage, st.damage_state, g_n * s, Δεp, ctx)
+    g     = T(deviator_degradation(mat, dm_st))
     s     = g * s
 
-    # 6. Viscosity
+    # 8. Viscosity
     # In fractured, expanded material the (rate based, lagging) q only does negative
     # work during recompaction of the fragments and drives e below zero -> switched off.
     fractured_expanded = is_fractured(mat.damage, dm_st) && J > one(T)
     q = fractured_expanded ? zero(T) : T(viscous_pressure(mat.viscosity, kin, st.c))
 
-    # 7. Energy Update (generic)
-    # 7a. Heat from the deviatoric work (plasticity + damage):
+    # 9. Energy update (generic)
+    # 9a. Heat of the deviatoric work (plasticity + damage):
     #     heat = ½(τ_n + τ_{n+1}) : Δε - ΔW_el,   Δε = D dt,   τ = J s (degraded)
     #     Trapezoidal work minus the change of the stored energy is consistent to second
-    #     order. (W_trial - W_{n+1} would only be first order and creates energy.)
+    #     order (W_trial - W_{n+1} would only be first order and creates energy).
     τ_n   = g_n * kirchhoff_deviator(mat.elasticity, st.elastic_state, J_n)
     τ_np1 = J * s
     W_n   = g_n * elastic_energy(mat.elasticity, st.elastic_state, J_n)
     W_np1 = g   * elastic_energy(mat.elasticity, el_st, J)
     heat  = (T(0.5) * dt * dot(τ_n + τ_np1, D) - (W_np1 - W_n)) / ρ0
 
-    # 7b. Volume work, trapezoidal in p:  Δv = 1/ρ_{n+1} - 1/ρ_n = (J - J_n) / ρ0
-    #     e = e_n + heat - (½(p_n + p_{n+1}) + q) Δv,   p_{n+1} = p(ρ_{n+1}, e)
+    # 9b. Volume work, trapezoidal in p:  Δv = 1/ρ_{n+1} - 1/ρ_n = (J - J_n) / ρ0
+    #     e = e_n + heat - (½(p_n + p_{n+1}) + q) Δv,   p_{n+1} = p_s(ρ_e, e) / f_p + Δp_{n+1}
     #     Predictor with p_n, then one linearized correction p(e) ≈ p* + k (e - e*):
     #     e = e* - ½ (p* - p_n) Δv / (1 + ½ k Δv)
+    #     p is the bulk pressure, so the crush work of the pores (p Δv while α drops) and
+    #     the work of dilatancy end up in e automatically.
+    #     Δp_{n+1} includes the new damage state (bulking); f_ρ, f_p use the damage of t_n.
+    _, _, Δp_np1 = coupling(mat, por_st, pl_st, dm_st, T)
+    dpde   = th.dpde_s / th.f_p                                         # ∂p/∂e of the bulk pressure
     Δv     = (J - J_n) / ρ0
-    p_n    = degrade_pressure(mat.damage, st.damage_state, T(th_n.p))   # pressure that acted at t_n
+    p_n    = T(degrade_pressure(mat.damage, st.damage_state, p_n_raw))  # pressure that acted at t_n
     e_pred = st.e + heat - (p_n + q) * Δv
 
-    p_raw  = T(th.p) + T(dpde) * (e_pred - st.e)                        # p(ρ_{n+1}, e*) linearized in e
+    p_raw  = T(pressure(th.eos_0)) / th.f_p + Δp_np1 + dpde * (e_pred - st.e)   # p(ρ_e, e*) linearized in e
     p_pred = T(degrade_pressure(mat.damage, dm_st, p_raw))
-    k      = iszero(p_raw) ? T(dpde) : T(dpde) * (p_pred / p_raw)     # degradation also scales ∂p/∂e
+    k      = iszero(p_raw) ? dpde : dpde * (p_pred / p_raw)            # degradation also scales ∂p/∂e
 
     # Safeguard: the denominator approaches 0 only for extreme compression per step
     denom  = one(T) + T(0.5) * k * Δv
     denom  = isfinite(denom) ? max(denom, T(0.5)) : one(T)
     e      = e_pred - T(0.5) * (p_pred - p_n) * Δv / denom
 
-    # 8. EoS at the corrected energy: p_{n+1} = p(ρ_{n+1}, e_n) + ∂p/∂e (e - e_n) is exactly the
-    #    pressure that the implicit energy equation above was solved with, so e and the stored p stay
-    #    consistent. c_b comes from the evaluation at e_n (O(Δe) difference).
-    eos_st = correct_eos_energy(mat.eos, eos_0, ρ, e, T(dpde), e - st.e)
-    p = degrade_pressure(mat.damage, dm_st, pressure(eos_st))
+    # 10. EoS at the corrected energy: p_s(ρ_e, e_n) + ∂p_s/∂e (e - e_n) is exactly the pressure
+    #     the implicit energy equation was solved with, so e and the stored p stay consistent.
+    #     The EoS state keeps the pure EoS pressure; f_p and Δp are reapplied from the states.
+    eos_st = correct_eos_energy(mat.eos, th.eos_0, th.ρ_e, e, th.dpde_s, e - st.e)
+    p      = T(degrade_pressure(mat.damage, dm_st, T(pressure(eos_st)) / th.f_p + Δp_np1))
 
-    # In expansion the EoS sound speed is unreliable (cold expanded Tillotson branch,
-    # Murnaghan cutoff) -> reference bulk sound speed c_0
-    c_b = J > one(T) ? T(reference_soundspeed(mat.eos)) : c_b
+    # 11. Sound speed and assembly of σ. For porous material c_b is the sound speed of
+    #     the matrix: an upper bound during compaction (safe for the CFL condition).
+    c_b = elastically_expanded(mat, th.ρ_e) ? T(reference_soundspeed(mat.eos)) : th.c_b
+    c   = sqrt(c_b^2 + g * 4G / (3ρ))
+    σ   = s - (p + q) * I3
 
-    # Total sound speed
-    c = sqrt(c_b^2 + g * 4G / (3ρ))
-
-    # 9. Assembly of σ
-    σ = s - (p + q) * I
-
-    return σ, SolidMaterialState(c = c, e = e, eos_state = eos_st,
-                                 elastic_state = el_st, plastic_state = pl_st,
-                                 damage_state = dm_st)
+    return σ, SolidMaterialState(c, e, eos_st, por_st, el_st, pl_st, dm_st)
 end
 
 
-
 # ---------------------------------------------------------------------------- #
-#                             Model Implementations                            #
+#                             Model implementations                            #
 # ---------------------------------------------------------------------------- #
 include("eos/murnaghan_eos.jl")
 include("eos/tillotson_eos.jl")
+
+include("porosity/epsilon_alpha_porosity.jl")
 
 include("elasticity/hyperelasticity.jl")
 include("elasticity/hypoelasticity.jl")
 
 include("viscosity/bulk_viscosity.jl")
 
+include("plasticity/yield_plasticity.jl")
 include("plasticity/j2_plasticity.jl")
+include("plasticity/collins_plasticity.jl")
+include("plasticity/lundborg_plasticity.jl")
 
 include("damage/grady_kipp_damage.jl")
 include("damage/yan_grady_kipp_damage.jl")
+include("damage/shear_damage.jl")
+include("damage/combined_damage.jl")

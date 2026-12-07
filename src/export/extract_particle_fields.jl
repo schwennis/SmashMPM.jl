@@ -17,7 +17,8 @@
 #   mat_state/e                       (N,)    specific internal energy
 #   mat_state/eps_p                   (N,)    equivalent plastic strain (0 without plasticity)
 #   mat_state/damage                  (N,)    damage variable D (0 without damage)
-#   mat_state/eos_state/p             (N,)    pressure
+#   mat_state/distension              (N,)    distension α = ρ_s / ρ (only with a porosity model)
+#   mat_state/eos_state/p             (N,)    pressure of the EoS (porous: matrix pressure p_s)
 #   mat_state/elastic_state/s         (N,9)   deviatoric stress    (HypoElasticity)
 #   mat_state/elastic_state/bbar_e    (N,9)   elastic isochoric left Cauchy-Green b̄ₑ (HyperElasticity)
 #
@@ -110,6 +111,12 @@ _elastic_fields(s::AbstractVector{<:HyperElasticState}) = Dict{String, Array}(
     "bbar_e" => _matrices([x.bbar_e for x in s]),
 )
 
+# --- porosity (only porous materials get the field) ------------------------- #
+_porosity_fields(::AbstractVector{NullState}) = Dict{String, Array}()
+_porosity_fields(s::AbstractVector) = Dict{String, Array}(
+    "distension" => [distension(x) for x in s],
+)
+
 # --- material state --------------------------------------------------------- #
 _state_fields(::AbstractVector{NoMaterialState}) = Dict{String, Array}()
 
@@ -124,6 +131,9 @@ function _state_fields(ms::AbstractVector{<:SolidMaterialState{T}}) where {T}
     )
     for (name, arr) in _eos_fields([s.eos_state for s in ms])
         fields["mat_state/eos_state/" * name] = arr
+    end
+    for (name, arr) in _porosity_fields([s.porosity_state for s in ms])
+        fields["mat_state/" * name] = arr
     end
     for (name, arr) in _elastic_fields([s.elastic_state for s in ms])
         fields["mat_state/elastic_state/" * name] = arr

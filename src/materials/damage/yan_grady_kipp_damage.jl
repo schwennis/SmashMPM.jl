@@ -69,19 +69,22 @@ function init_states(dm::YanGradyKippDamage{T}, rng, n_p::Integer, V::Real) wher
 end
 
 damage_variable(st::YanGradyKippState) = st.D
+@inline strength_damage(st::YanGradyKippState) = st.D_act  # the strength follows the delayed response
 
 @inline degradation(::YanGradyKippDamage, st::YanGradyKippState) = one(st.D_act) - st.D_act
 @inline degrade_pressure(::YanGradyKippDamage, st::YanGradyKippState, p) = p < zero(p) ? (one(st.D_act) - st.D_act) * p : p
 @inline is_fractured(dm::YanGradyKippDamage, st::YanGradyKippState) = st.D_act >= dm.D_frac
 @inline fractured_max_J(dm::YanGradyKippDamage) = dm.J_max
 
-@inline function update_damage(dm::YanGradyKippDamage, st::YanGradyKippState{T}, s, _pl, th,
-                               kin::Kinematics{T}, c) where {T}
+# s is the ACTING deviator (degraded with D_act by the pipeline, or limited by a yield
+# surface that contains D), see GradyKippDamage.
+@inline function update_damage(dm::YanGradyKippDamage, st::YanGradyKippState{T}, s, Δεp, ctx) where {T}
     st.n_f > zero(T) || return st
+    kin, c = ctx.kin, ctx.c
 
-    # local tensile strain with the stress that actually acts (degraded with D_act)
+    # local tensile strain with the stress that actually acts
     g     = degradation(dm, st)
-    σ     = g * s - degrade_pressure(dm, st, T(th.p)) * I
+    σ     = s - degrade_pressure(dm, st, T(ctx.p)) * I
     ε_eff = max_principal_stress(σ) / (max(g, eps(T)) * dm.E)
 
     D = st.D

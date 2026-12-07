@@ -193,8 +193,8 @@ end
     R      = sqrt(2 / 3) * σ_Y                         # radius of the yield surface ‖s‖
     dir    = M3(3.0, 1.0, 0.5, 1.0, -1.0, 2.0, 0.5, 2.0, -2.0)
     dir    = dir / norm(dir)
-    k      = kin(I3, zero(M3))
-    rmap(pl, st, s) = S.return_map(pl, st, s, μ, nothing, k)
+    ctx    = S.ConstitutiveContext(kin(I3, zero(M3)))
+    rmap(pl, st, s) = S.return_map(pl, st, s, μ, ctx)
 
     # inside the yield surface: nothing changes
     pl = J2Plasticity(σ_y0 = σ_Y, H = 1e9)
@@ -232,8 +232,200 @@ end
     # the state keeps its own type (the particle arrays store it)
     k32  = S.Kinematics(one(SMatrix{3, 3, Float32, 9}), zero(SMatrix{3, 3, Float32, 9}), 1f0, 1f0, 1f-7, 1f-3)
     s32  = SMatrix{3, 3, Float32, 9}(2R * dir)
-    s, st = @inferred S.return_map(J2Plasticity(σ_y0 = σ_Y, H = 1e9), S.J2PlasticState(0.0), s32, Float32(μ), nothing, k32)
+    s, st = @inferred S.return_map(J2Plasticity(σ_y0 = σ_Y, H = 1e9), S.J2PlasticState(0.0), s32, Float32(μ),
+                                   S.ConstitutiveContext(k32))
     @test eltype(s) === Float32 && st isa S.J2PlasticState{Float64} && st.eps_p > 0
+end
+
+
+@testset "YieldPlasticity: Lundborg-Yan, dilatant flow (Yan et al. 2026)" begin
+    μ, K, ρ = 2.31e10, 2.53e10, 2700.0
+    Y0, Ym, μi, μd, qψ = 90e6, 1.5e9, 1.5, 0.8, 0.256
+    pl  = LundborgPlasticity(; Y0, Ym, μi, μd, qψ)
+    ctx(p; D = 0.0, e = 0.0) = (p = p, e = e, K = K, ρ = ρ, D = D)
+    Ys(pl, p, D = 0.0) = S.yield_strength(pl.strength, p, 0.0, D, 1.0)[1:2]     # (Y, ∂Y/∂p)
+    τ_of(s) = norm(s) / sqrt(2)
+    dir = M3(1.0, 0.3, 0.2, 0.3, -0.5, 0.4, 0.2, 0.4, -0.5)      # symmetric, trace free
+    dir = dir / τ_of(dir)                                         # τ(dir) = 1
+    PS  = S.PlasticState
+
+    # composition of the preset
+    @test pl.strength isa LundborgYanStrength && pl.flow isa DilatantFlow && pl.softening isa NoSoftening
+    @test !S.damage_degrades_deviator(pl)
+    @test S.damage_degrades_deviator(LundborgPlasticity(; Y0, Ym, μi, μd, degrade_deviator = true))
+    @test LundborgPlasticity(; Y0, Ym, μi, μd).flow isa RadialReturn                 # qψ = 0
+
+    # yield strength Y(p, D): cohesion, limit Ym, tensile apex, damaged branch, slope ∂Y/∂p
+    p_t = -Y0 * (Ym - Y0) / (μi * Ym)
+    @test Ys(pl, 0.0)[1] == Y0
+    @test Ys(pl, 1e14)[1] ≈ Ym rtol = 1e-3
+    @test abs(Ys(pl, p_t * (1 - 1e-9))[1]) < 1e-6 * Y0 && Ys(pl, 2p_t) == (0.0, 0.0)
+    @test Ys(pl, 3e8, 1.0)[1] ≈ μd * 3e8 / (1 + μd * 3e8 / Ym) && Ys(pl, -1e8, 1.0) == (0.0, 0.0)
+    @test Ys(LundborgPlasticity(; Y0, Ym = Inf, μi, μd), 2e8)[1] ≈ Y0 + μi * 2e8    # Drucker-Prager
+    @test maximum(Iterators.product((-2e7, 0.5e8, 3e8, 2e9), (0.0, 0.3, 1.0))) do (p, D)
+        abs(fd(q -> Ys(pl, q, D)[1], p, 1.0, 1e2) - Ys(pl, p, D)[2]) / μi
+    end < 1e-6
+
+    # damaged never stronger than intact: Y ≤ Y_i
+    strong_d = LundborgPlasticity(; Y0, Ym, μi = 0.5, μd = 2.0)
+    @test Ys(strong_d, 5e8, 1.0) == Ys(strong_d, 5e8, 0.0)
+
+    # inside the yield surface: nothing changes
+    st0 = init_state(pl)
+    @test all(x -> S.return_map(pl, st0, x * Y0 * dir, μ, ctx(0.0)) == (x * Y0 * dir, st0), (0.0, 0.5, 0.999))
+
+    # outside: on the surface at the corrected pressure p* + K qψ Δλ (Eq. 5), along s*,
+    # plastic strains of Eq. (6), heat ≥ 0
+    e_cons = e_dir = e_strain = 0.0
+    heat_ok = true
+    for p in (-5e7, 0.0, 1e8, 1e9), D in (0.0, 0.5, 1.0), x in (1.01, 3.0, 30.0)
+        τ_tr = x * max(Ys(pl, p, D)[1], 1e6)
+        s, st = S.return_map(pl, st0, τ_tr * dir, μ, ctx(p; D))
+        Δλ = (τ_tr - τ_of(s)) / μ
+        e_cons   = max(e_cons, abs(τ_of(s) - Ys(pl, p + K * qψ * Δλ, D)[1]) / τ_tr)
+        e_dir    = iszero(s) ? e_dir : max(e_dir, norm(s / τ_of(s) - dir))   # s = 0: rubble in tension
+        e_strain = max(e_strain, abs(st.eps_v - qψ * Δλ) / Δλ,
+                       abs(st.eps_p - Δλ * sqrt(1 / 3 + 2 / 9 * qψ^2)) / Δλ)
+        heat_ok &= st.Q >= 0
+    end
+    @test e_cons < 1e-12 && e_dir < 1e-12 && e_strain < 1e-12 && heat_ok
+
+    # linear surface (Ym = Inf, intact): the closed form of the paper is exact,
+    # Δλ = f(σ*) / (G + K qψ ∂Y/∂p)
+    dp = LundborgPlasticity(; Y0, Ym = Inf, μi, μd, qψ)
+    s, _ = S.return_map(dp, st0, 5Y0 * dir, μ, ctx(1e8))
+    @test (5Y0 - τ_of(s)) / μ ≈ (5Y0 - Y0 - μi * 1e8) / (μ + K * qψ * μi) rtol = 1e-12
+
+    # no friction, no dilatancy: the same as J2 with σ_y = √3 Y0 (one convention for Y)
+    vm = LundborgPlasticity(; Y0, Ym, μi = 0.0, μd = 0.0)
+    j2 = J2Plasticity(σ_y0 = sqrt(3) * Y0)
+    s_l, _ = S.return_map(vm, st0, 4Y0 * dir, μ, ctx(3e8))
+    s_j, _ = S.return_map(j2, init_state(j2), 4Y0 * dir, μ, ctx(3e8))
+    @test relerr(s_l, s_j) < 1e-12
+
+    # thermal softening with plastic heat: half of the melting heat halves the strength
+    soft = LundborgPlasticity(; Y0, Ym, μi, μd, Q_melt = 1e6)
+    @test soft.softening isa PlasticHeatSoftening
+    s_h, _ = S.return_map(soft, PS(0.0, 0.0, 5e5), 3Y0 * dir, μ, ctx(0.0))
+    s_m, _ = S.return_map(soft, PS(0.0, 0.0, 2e6), 3Y0 * dir, μ, ctx(0.0))
+    @test τ_of(s_h) ≈ Y0 / 2 rtol = 1e-12
+    @test iszero(s_m)
+
+    # dilatancy cap: no further plastic volume strain once ε_v^p = εv_max
+    cap = LundborgPlasticity(; Y0, Ym, μi, μd, qψ, εv_max = 0.01)
+    _, st_c = S.return_map(cap, PS(0.0, 0.01, 0.0), 3Y0 * dir, μ, ctx(1e8))
+    _, st_u = S.return_map(cap, PS(0.0, 0.0099, 0.0), 30Y0 * dir, μ, ctx(1e8))
+    @test st_c.eps_v == 0.01 && st_u.eps_v == 0.01 && st_c.eps_p > 0
+
+    # constructors: precision from the strength parameters, invalid parameters fail early
+    p32 = LundborgPlasticity(; Y0 = 1f6, Ym = 1f9, μi = 1.5f0, μd = 0.8f0, qψ = 0.2)
+    @test p32.strength isa LundborgYanStrength{Float32} && p32.flow isa DilatantFlow{Float32}
+    @test init_state(p32) isa PS{Float32}
+    @test_throws ArgumentError LundborgPlasticity(; Y0 = 2e9, Ym = 1e9, μi, μd)
+    @test_throws ArgumentError LundborgPlasticity(; Y0, Ym, μi, μd, qψ = -0.1)
+
+    # mixed precision: Float64 parameters and state, Float32 kinematics -> Float32 stress
+    ctx32 = (p = 1f8, e = 0f0, K = Float32(K), ρ = Float32(ρ), D = 0.2f0)
+    s, st = @inferred S.return_map(pl, st0, SMatrix{3, 3, Float32, 9}(5Y0 * dir), Float32(μ), ctx32)
+    @test eltype(s) === Float32 && st isa PS{Float64} && st.eps_v > 0
+end
+
+
+@testset "YieldPlasticity: Collins (miluphcuda), radial return" begin
+    μ, ρ = 2.27e10, 2700.0
+    Y0, Ym, μi, μd, Y0d, e_melt = 1e6, 3.5e9, 1.5, 0.6, 2e5, 3.4e6
+    pl  = CollinsPlasticity(; Y0, Ym, μi, μd, Y0d, e_melt)
+    ctx(p; D = 0.0, e = 0.0) = (p = p, e = e, K = 2.67e10, ρ = ρ, D = D)
+    Yc(p, D, θ) = S.yield_strength(pl.strength, p, 0.0, D, θ)
+    τ_of(s) = norm(s) / sqrt(2)
+    dir = M3(1.0, 0.3, 0.2, 0.3, -0.5, 0.4, 0.2, 0.4, -0.5)
+    dir = dir / τ_of(dir)
+    st0 = init_state(pl)
+
+    @test pl.strength isa CollinsStrength && pl.flow isa RadialReturn && pl.softening isa EnergySoftening
+    @test !S.damage_degrades_deviator(pl)
+
+    # Independent transcription of COLLINS_PLASTICITY (+ INCLUDE_MELT_ENERGY, FRAGMENTATION)
+    # from miluphcuda src/plasticity.cu
+    function miluph_y(p, damage, e)
+        y_i = Y0
+        p > 0 && (y_i += μi * p / (1 + μi * p / (Ym - Y0)))
+        if e >= e_melt
+            y_i = 0.0
+        elseif e > 0
+            y_i *= 1 - e / e_melt
+        end
+        y_d = p > 0 ? Y0d + μd * p : (p > -Y0d ? Y0d + p : 0.0)
+        y_d = max(y_d, 0.0)
+        y = (1 - damage) * y_i + damage * y_d
+        return min(y, y_i)
+    end
+    θ(e) = S.softening_factor(pl.softening, st0, ctx(0.0; e), Float64)
+    worst = 0.0
+    for p in (-5e6, -1e5, 0.0, 1e7, 1e9, 1e11), D in (0.0, 0.3, 1.0), e in (-1e3, 0.0, 1e6, 5e6)
+        worst = max(worst, abs(Yc(p, D, θ(e))[1] - miluph_y(p, D, e)) / Y0)
+    end
+    @test worst < 1e-12
+    @test maximum(Iterators.product((-1e5, 3e8, 2e9), (0.0, 0.4, 1.0))) do (p, D)
+        abs(fd(q -> Yc(q, D, 1.0)[1], p, 1.0, 1e2) - Yc(p, D, 1.0)[2]) / μi
+    end < 1e-6
+    @test Yc(1e8, 0.5, 1.0)[3] == 0                                  # no hardening
+
+    # radial return: S ← (Y/√J2) S like miluphcuda (mises_f), pressure untouched,
+    # equivalent plastic strain (1 - f) √(3 J2) / (3G)
+    for (p, D, e) in ((1e8, 0.0, 0.0), (5e8, 0.7, 1e6), (-1e5, 1.0, 0.0))
+        s_tr = 50Y0 * dir
+        s, st = S.return_map(pl, st0, s_tr, μ, ctx(p; D, e))
+        f = min(miluph_y(p, D, e) / τ_of(s_tr), 1.0)
+        @test relerr(s, f * s_tr) < 1e-12
+        @test st.eps_p ≈ (1 - f) * sqrt(3) * τ_of(s_tr) / (3μ) rtol = 1e-12
+        @test st.eps_v == 0 && st.Q >= 0
+    end
+
+    # Collins strength with the dilatant flow of Yan et al.: on the surface at p* + K qψ Δλ
+    cd = CollinsPlasticity(; Y0, Ym, μi, μd, flow = DilatantFlow(qψ = 0.2))
+    s, st = S.return_map(cd, init_state(cd), 400Y0 * dir, μ, ctx(1e8))
+    Δλ = (400Y0 - τ_of(s)) / μ
+    @test τ_of(s) ≈ S.yield_strength(cd.strength, 1e8 + 2.67e10 * 0.2 * Δλ, 0.0, 0.0, 1.0)[1] rtol = 1e-12
+    @test st.eps_v ≈ 0.2 * Δλ
+
+    # Basalt preset (miluphcuda example config), both precisions
+    @test Basalt(Float32; plasticity = :collins).plasticity.strength isa CollinsStrength{Float32}
+    @test_throws ErrorException Basalt(Float64; plasticity = :mohr_coulomb)
+end
+
+
+# A strength that depends on p AND εp (hardening Drucker-Prager), only defined here:
+# the generic return map has to handle both derivatives at once.
+struct HardeningDP <: S.AbstractStrength{Float64}
+    Y0::Float64
+    μ::Float64
+    h::Float64
+end
+S.yield_strength(s::HardeningDP, p::T, εp::T, D::T, θ::T) where {T} =
+    ((s.Y0 + s.μ * p) * (1 + s.h * εp), s.μ * (1 + s.h * εp), (s.Y0 + s.μ * p) * s.h)
+
+@testset "YieldPlasticity: generic return map (p- and εp-dependent strength)" begin
+    μ, K, qψ = 2.0e10, 3.0e10, 0.3
+    τ_of(s) = norm(s) / sqrt(2)
+    dir = M3(1.0, 0.3, 0.2, 0.3, -0.5, 0.4, 0.2, 0.4, -0.5)
+    dir = dir / τ_of(dir)
+    ctx = (p = 1e8, e = 0.0, K = K, ρ = 2700.0, D = 0.0)
+    β   = sqrt(1 / 3 + 2 / 9 * qψ^2)
+    worst = 0.0
+    for flow in (RadialReturn(), DilatantFlow(qψ = qψ)), h in (0.0, 50.0, -20.0), εp_n in (0.0, 0.01), x in (1.1, 5.0, 50.0)
+        str = HardeningDP(5e7, 0.6, h)
+        pl  = YieldPlasticity(str; flow)
+        q   = flow isa DilatantFlow ? qψ : 0.0
+        b   = flow isa DilatantFlow ? β : 1 / sqrt(3)
+        st0 = S.PlasticState(εp_n)
+        τ_tr = x * first(S.yield_strength(str, 1e8, εp_n, 0.0, 1.0))
+        s, st = S.return_map(pl, st0, τ_tr * dir, μ, ctx)
+        Δλ = (τ_tr - τ_of(s)) / μ
+        Y  = first(S.yield_strength(str, 1e8 + K * q * Δλ, εp_n + b * Δλ, 0.0, 1.0))
+        worst = max(worst, abs(τ_of(s) - max(Y, 0.0)) / τ_tr, abs(st.eps_p - εp_n - b * Δλ) / (b * Δλ))
+    end
+    @test worst < 1e-10
 end
 
 
@@ -267,7 +459,7 @@ end
     # Growth law with three known flaws
     dmf = GradyKippDamage{Float64}(E = 53.1e9, m = 8.5, k = 3.0e39, flaws = Float32[1e-4, 2e-4, 4e-4])
     st  = S.GradyKippState(0.0, Int32(1), Int32(3))
-    upd(st, p, dt) = S.update_damage(dmf, st, zero(M3), S.NullState(), (p = p, T = 0.0), k(dt), c)
+    upd(st, p, dt) = S.update_damage(dmf, st, zero(M3), 0.0, (p = p, kin = k(dt), c = c))
     @test upd(st, 1e9, 1e-7) == st                                  # compression: no growth
     @test upd(st, -0.9e-4 * dmf.E, 1e-7) == st                      # below the weakest flaw
     @test upd(S.init_state(dmf), -1e-2 * dmf.E, 1.0).D == 0         # flawless particle
@@ -280,6 +472,11 @@ end
     @test st_max.D ≈ 2 / 3
     @test upd(st_max, -0.5e-4 * dmf.E, 1.0) == st_max                # damage never heals
     @test upd(st_max, -1e-3 * dmf.E, 1.0).D == 1                     # all flaws active: destroyed
+
+    # delayed response: the strength sees the acting damage D_act, export / contact see D
+    st_lag = S.GradyKippState(0.9, 0.3, Int32(1), Int32(3))
+    @test S.damage_variable(st_lag) == 0.9 && S.strength_damage(st_lag) == 0.3
+    @test S.strength_damage(S.ShearDamageState(0.4)) == 0.4 && S.strength_damage(S.NullState()) == 0
 
     st_d = S.GradyKippState(0.25, Int32(1), Int32(3))
     @test S.degradation(dm, st_d) == 0.75
@@ -300,6 +497,76 @@ end
     divv = -10.0
     q = S.viscous_pressure(av, kin(I3, divv / 3 * I3; m = ρ, V0 = 1.0, dx = dx), c)
     @test q ≈ ρ * dx * (1.5 * dx * divv^2 - 0.06 * c * divv) && q > 0
+end
+
+
+@testset "Shear damage (Ivanov)" begin
+    dm = ShearDamage()                       # ε_fb = 1e-4, B = 1e-11, p_c = 3e8
+    st = init_state(dm)
+    upd(Δεp, p) = S.update_damage(dm, st, zero(M3), Δεp, (p = p,))
+
+    @test S.failure_strain(dm, 0.0) == 1e-4 && S.failure_strain(dm, 1.3e9) ≈ 1e-2   # brittle / ductile
+    @test upd(0.0, 0.0) == st && upd(-1e-3, 0.0) == st        # no plastic flow: no damage
+    @test upd(5e-5, 0.0).D ≈ 0.5
+    @test upd(5e-5, 1.3e9).D ≈ 5e-3                           # confinement delays failure
+    @test upd(1.0, 0.0).D == 1                                # capped
+    @test S.degradation(dm, S.ShearDamageState(1.0)) == 1     # acts through the yield surface
+    @test !S.is_fractured(dm, S.ShearDamageState(1.0))
+    @test ShearDamage{Float32}() isa ShearDamage{Float32}
+end
+
+@testset "Combined damage" begin
+    gk = GradyKippDamage{Float64}(E = 53.1e9, m = 8.5, k = 3.0e39)
+    dm = CombinedDamage(gk, ShearDamage())
+
+    # body initialization of the tensile part (flaws) works through the combination
+    dm_b, states = S.init_states(dm, Xoshiro(1), 100, 1e-3)
+    @test dm_b.tensile.flaws == S.init_states(gk, Xoshiro(1), 100, 1e-3)[1].flaws
+    @test all(st -> st.tensile.n_flaws >= 1 && st.shear.D == 0, states)
+    @test typeof(states[1]) === typeof(init_state(dm))
+
+    gks(D) = S.GradyKippState(D, Int32(1), Int32(0))
+    st = CombinedDamageState(gks(0.4), S.ShearDamageState(0.3))
+    @test S.damage_variable(st) ≈ 0.7                                            # total damage
+    @test S.damage_variable(CombinedDamageState(gks(0.8), S.ShearDamageState(0.5))) == 1
+    @test S.degradation(dm, st) ≈ 0.6                                            # only GK scales s
+    @test S.degrade_pressure(dm, st, -1.0) ≈ -0.6 && S.degrade_pressure(dm, st, 1.0) == 1.0
+    @test S.is_fractured(dm, CombinedDamageState(gks(1.0), S.ShearDamageState(0.0))) && !S.is_fractured(dm, st)
+
+    # strength damage: the acting (delayed) damage of the tensile part
+    st_lag = CombinedDamageState(S.GradyKippState(0.8, 0.2, Int32(1), Int32(0)), S.ShearDamageState(0.3))
+    @test S.damage_variable(st_lag) ≈ 1.0 && S.strength_damage(st_lag) ≈ 0.5
+
+    # both parts are updated with the same arguments (flawless GK part: unchanged)
+    st_new = S.update_damage(dm, st, zero(M3), 5e-5, S.ConstitutiveContext(kin(I3, zero(M3))))
+    @test st_new.tensile == st.tensile && st_new.shear.D ≈ 0.8
+end
+
+@testset "ε-α porosity" begin
+    por = EpsilonAlphaPorosity(α0 = 1.5, κ = 0.98, ε_e = -1e-3, α_X = 1.2)
+    α(ε) = S.crush_curve(por, ε)
+    ε_X  = -1e-3 + log(1.2 / 1.5) / 0.98
+    ε_c  = ε_X + 2 * (1 - 1.2) / (0.98 * 1.2)
+
+    # regimes, continuity (C¹ at ε_X and ε_c), monotone
+    @test α(0.1) == 1.5 && α(-1e-3) == 1.5 && α(ε_c - 0.01) == 1 && α(ε_X) ≈ 1.2
+    jump(f, x) = abs(f(x + 1e-10) - f(x - 1e-10))
+    @test maximum(x -> jump(α, x), (-1e-3, ε_X, ε_c)) < 1e-8
+    slope(x) = fd(α, x, 1.0, 1e-8)
+    @test abs(slope(ε_X + 1e-6) - slope(ε_X - 1e-6)) < 1e-4 && abs(slope(ε_c + 1e-6)) < 1e-4
+    @test issorted(α.(range(ε_c - 0.05, 0.01; length = 400)))
+
+    # irreversible: crushed pores stay crushed on unloading and reloading up to the old strain
+    st0 = init_state(por)
+    upd(st, J) = S.update_porosity(por, st, kin(cbrt(J) * I3, zero(M3)), 1.0, 0.0)
+    st1 = upd(st0, 0.85)
+    @test st1.α ≈ α(log(0.85)) && st1.α < 1.5
+    @test upd(st1, 0.95).α == st1.α && upd(upd(st1, 0.95), 0.9).α == st1.α
+    @test upd(st1, 0.5).α == 1                                # fully compacted
+    @test S.initial_distension(por) == 1.5
+    @test S.volumetric_coupling(por, st1) == (st1.α, st1.α, false)   # ρ_s = α ρ, p = p_s / α
+    @test_throws ArgumentError EpsilonAlphaPorosity(α0 = 0.9)
+    @test EpsilonAlphaPorosity(α0 = 1.25f0) isa EpsilonAlphaPorosity{Float32}
 end
 
 
@@ -467,6 +734,219 @@ end
     @test st_p.plastic_state.eps_p > 0
     @test st_p.e > 1e5 * abs(st_e.e)                            # dissipation only with plasticity
 end
+
+@testset "SolidMaterial: pressure dependent strength inside material_model" begin
+    V0, n_p = 1e-6, 1000
+
+    # Modified Lundborg (basalt, Table 6) under compression + shear far beyond yield:
+    #   - the stress sits on the surface at the pressure of the EoS (elastic density ρ J_p)
+    #   - dilatancy raises the pressure compared to qψ = 0, ε_v^p > 0
+    #   - external work = internal energy + stored elastic energy (energy update unchanged)
+    lund  = Basalt(Float64; damage = :no_damage, plasticity = :lundborg)
+    lund0 = Basalt(Float64; damage = :no_damage,
+                   plasticity = LundborgPlasticity(; Y0 = 90e6, Ym = 1.5e9, μi = 1.5, μd = 0.8, qψ = 0.0))
+    cshear(t) = 1e4 * @SMatrix([0.0 1.0 0.0; 1.0 0.0 0.0; 0.0 0.0 0.0]) - 200.0 * I3
+    st_l, F_l, work_l, σ_l = drive(lund, initial_material_state(lund), cshear, 1e-5, 400; V0)
+    st_0, _, _, σ_0        = drive(lund0, initial_material_state(lund0), cshear, 1e-5, 400; V0)
+    p_l = -tr(σ_l) / 3
+    @test st_l.plastic_state.eps_v > 0.01 && iszero(st_0.plastic_state.eps_v)
+    @test p_l > -tr(σ_0) / 3 + 1e8
+    @test von_mises(σ_l) / sqrt(3) ≈ S.yield_strength(lund.plasticity.strength, p_l, 0.0, 0.0, 1.0)[1] rtol = 1e-3
+    # the stored EoS state is the pure EoS pressure at ρ_e = J_p ρ
+    J_l = det(F_l)
+    @test st_l.eos_state.p ≈ update_eos(lund.eos, init_state(lund.eos), exp(st_l.plastic_state.eps_v) * lund.ρ / J_l, st_l.e)[1].p rtol = 1e-6
+    W_el = S.elastic_energy(lund.elasticity, st_l.elastic_state, J_l) * V0
+    @test st_l.e > 0
+    @test work_l ≈ lund.ρ * V0 * st_l.e + W_el rtol = 1e-3
+
+    # Coupling damage <-> deviator (damage_degrades_deviator), fully damaged point (D = 1)
+    # under compression + shear:
+    #   NullPlasticity, Lundborg-Yan(degrade_deviator = true): the damage model removes the shear
+    #   Collins, Lundborg-Yan (default): the rubble keeps its frictional strength Y_d(p)
+    dm   = GradyKippDamage{Float64}(E = 53.1e9, m = 8.5, k = 3.0e39)
+    coll = CollinsPlasticity(; Y0 = 1e5, Ym = 1.5e9, μi = 1.5, μd = 0.8)
+    rubble(pl) = Basalt(Float64; damage = dm, plasticity = pl)
+    run_D1(mat) = drive(mat, with_damage(initial_material_state(mat), 1.0), cshear, 1e-5, 400; V0)
+    τ_dev(σ) = von_mises(σ) / sqrt(3)
+    for (pl, keeps_shear) in ((:none, false), (coll, true), (:lundborg, true),
+                              (LundborgPlasticity(; Y0 = 90e6, Ym = 1.5e9, μi = 1.5, μd = 0.8, qψ = 0.256,
+                                                  degrade_deviator = true), false))
+        mat = rubble(pl)
+        st, F, work, σ = run_D1(mat)
+        p = -tr(σ) / 3
+        @test p > 1e8                                               # compressed, pressure not degraded
+        if keeps_shear
+            @test τ_dev(σ) ≈ S.yield_strength(mat.plasticity.strength, p, 0.0, 1.0, 1.0)[1] rtol = 1e-3
+            @test τ_dev(σ) > 0.1 * p                                # frictional rubble keeps shear
+            # energy closes with the UNdegraded stored energy (g = 1)
+            @test work ≈ mat.ρ * V0 * st.e + S.strain_energy(mat, st, F) * V0 rtol = 1e-3
+        else
+            @test τ_dev(σ) < 1e-10 * p
+        end
+    end
+
+    # Lag: a yield surface that contains D uses the ACTING damage D_act. A point whose cracks
+    # have grown (D = 1) but whose stress has not yet responded (D_act = 0) still has the
+    # intact strength; with D_act = 1 it is rubble. (Flawless state: the damage does not
+    # evolve, so only the t_n value matters.)
+    lag_mat = Basalt(Float64; plasticity = :lundborg,
+                     damage = GradyKippDamage{Float64}(E = 53.1e9, m = 8.5, k = 3.0e39, lag = 0.5))
+    with_gk(st, D, D_act) = remake_state(st; damage_state = S.GradyKippState(D, D_act, Int32(1), Int32(0)))
+    st_i = initial_material_state(lag_mat)
+    Cc = 1e6 * @SMatrix([0.0 1.0 0.0; 1.0 0.0 0.0; 0.0 0.0 0.0])          # shear far beyond Y_d
+    Fc = cbrt(0.98) * (I3 + 1e-7 * Cc)                                       # compressed, p ≈ 0.5 GPa
+    one_step(st) = first(material_model(lag_mat, st, Fc, Cc, V0, lag_mat.ρ * V0, 1e-7, 1e-3))
+    @test one_step(with_gk(st_i, 1.0, 0.0)) == one_step(with_gk(st_i, 0.0, 0.0))
+    @test τ_dev(one_step(with_gk(st_i, 1.0, 1.0))) < τ_dev(one_step(with_gk(st_i, 1.0, 0.0)))
+
+    # Collins + Grady-Kipp in tension: the acting (undegraded) deviator drives the damage,
+    # the fully damaged point carries neither tension nor shear
+    gk_c, states_c = initial_material_states(rubble(coll), Xoshiro(3), n_p, n_p * V0)
+    st_c = argmax(st -> st.damage_state.n_flaws, states_c)
+    st, _, _, σ = drive(gk_c, st_c, t -> 1e4 * I3 + 1e3 * @SMatrix([0.0 1.0 0.0; 1.0 0.0 0.0; 0.0 0.0 0.0]), 1e-6, 50; V0)
+    @test st.damage_state.D == 1
+    @test norm(σ) < 1e-6 * 1e9
+end
+
+@testset "SolidMaterial: Collins strength with shear damage" begin
+    V0   = 1e-6
+    murn = MurnaghanEOS{Float64}(2790.0, 26.7e9, 5.5, 0.9)
+    pl   = CollinsPlasticity(Y0 = 2e7, Ym = 3.5e9, μi = 1.2, μd = 0.6)
+    mk(pl, dm) = SolidMaterial(eos = murn, elasticity = HypoElasticity{Float64}(2.31e10), plasticity = pl, damage = dm)
+    mat  = mk(pl, ShearDamage())
+
+    # confined shear: compression (p ≈ 0.4 GPa, below the brittle-ductile transition, so
+    # Y_d < Y_i) and simple shear at once
+    Cfun(t) = -50.0 * I3 + 2e3 * @SMatrix([0.0 1.0 0.0; 0.0 0.0 0.0; 0.0 0.0 0.0])
+    st, F, work, σ = drive(mat, initial_material_state(mat), Cfun, 1e-4, 2000; V0)
+    W_el = S.elastic_energy(mat.elasticity, st.elastic_state, det(F)) * V0
+    p    = -tr(σ) / 3
+    @test p > 0 && st.plastic_state.eps_p > 0 && 0 < st.damage_state.D <= 1
+    @test S.deviator_degradation(mat, st.damage_state) == 1              # D acts only through Y
+    @test work ≈ mat.ρ * V0 * st.e + W_el rtol = 1e-3                    # energy closure, heat > 0
+    Y = first(S.yield_strength(pl.strength, p, 0.0, st.damage_state.D, 1.0))
+    @test von_mises(σ) / sqrt(3) ≈ Y rtol = 1e-2                          # on the yield surface (D of t_n)
+
+    # the damage weakens the material: same loading without damage -> higher shear stress
+    _, _, _, σ_i = drive(mk(pl, NoDamage()), initial_material_state(mk(pl, NoDamage())), Cfun, 1e-4, 2000; V0)
+    @test von_mises(σ) < von_mises(σ_i)
+
+    # configuration with all slots builds in both precisions
+    @test all((Float32, Float64)) do T
+        Basalt(T; damage = :grady_kipp_shear, porosity = EpsilonAlphaPorosity(α0 = T(1.25)),
+               plasticity = CollinsPlasticity(Y0 = T(2e7), Ym = T(3.5e9), μi = T(1.2), μd = T(0.6))) isa SolidMaterial{T}
+    end
+    @test Basalt(Float64; damage = :yan_grady_kipp).damage isa YanGradyKippDamage
+end
+
+@testset "SolidMaterial: porous compaction" begin
+    V0, dx = 1e-6, 1e-3
+    murn = MurnaghanEOS{Float64}(2790.0, 26.7e9, 5.5, 0.9)
+    por  = EpsilonAlphaPorosity(α0 = 1.25)
+    mat  = SolidMaterial(eos = murn, porosity = por, elasticity = HypoElasticity{Float64}(0.0))
+    @test mat.ρ ≈ 2790.0 / 1.25                               # bulk density of the stress free body
+
+    # one step of hydrostatic compression: α from the crush curve, σ = -p_s(α ρ) / α I,
+    # trapezoidal volume work with the BULK pressure
+    J, dt = 0.9, 1e-7
+    σ, st = material_model(mat, initial_material_state(mat), cbrt(J) * I3, ((cbrt(J) - 1) / dt) * I3,
+                           V0, mat.ρ * V0, dt, dx)
+    α   = S.crush_curve(por, log(J))
+    p_s = update_eos(murn, init_state(murn), α * mat.ρ / J, 0.0)[1].p
+    @test st.porosity_state.α ≈ α && 1 < α < 1.25
+    @test σ ≈ -p_s / α * I3
+    @test st.e ≈ 0.5 * p_s / α * (1 - J) / mat.ρ rtol = 1e-10
+    @test S.bulk_pressure(mat, st) ≈ p_s / α
+
+    # dt = 0 (export): the porosity state is not changed again
+    _, st_0 = material_model(mat, st, cbrt(J) * I3, zero(M3), V0, mat.ρ * V0, 0.0, dx)
+    @test st_0.porosity_state == st.porosity_state
+
+    # load / unload cycle: crushing is irreversible, the crush work remains as heat.
+    # Energy closure: external work = m e (no strength, no stored shear energy).
+    # The same cycle without pores is (almost) isentropic.
+    cyc(t) = (t < 5e-6 ? -1.0 : 1.0) * (0.2 / 3 / 5e-6) * I3
+    st_p, _, w_p = drive(mat, initial_material_state(mat), cyc, 1e-5, 1000)
+    solid = SolidMaterial(eos = murn, elasticity = HypoElasticity{Float64}(0.0))
+    st_s, _, _   = drive(solid, initial_material_state(solid), cyc, 1e-5, 1000)
+    @test st_p.porosity_state.α < 1.1
+    @test w_p ≈ mat.ρ * 1e-6 * st_p.e rtol = 1e-3
+    @test st_p.e > 1e3 * abs(st_s.e) && st_p.e > 0
+
+    # export: distension only for porous materials
+    @test haskey(S._state_fields([st]), "mat_state/distension")
+    @test !haskey(S._state_fields([initial_material_state(solid)]), "mat_state/distension")
+end
+
+
+# ---------------------------------------------------------------------------- #
+#                   Coupling interfaces of the SolidMaterial pipeline          #
+# ---------------------------------------------------------------------------- #
+# Test component: no plastic flow, but a constant volumetric coupling (f_ρ, f_p, Δp); its
+# state records what it saw of the ConstitutiveContext (ctx must be the real type).
+struct ProbePlasticity{T} <: S.AbstractPlasticity
+    f_ρ::T
+    f_p::T
+    Δp::T
+end
+struct ProbeState{T}
+    p::T
+    ρ::T
+    ρ_e::T
+    K::T
+    e::T
+end
+S.init_state(::ProbePlasticity{T}) where {T} = ProbeState(zero(T), zero(T), zero(T), zero(T), zero(T))
+S.volumetric_coupling(pl::ProbePlasticity, ::ProbeState) = (pl.f_ρ, pl.f_p, pl.Δp)
+S.equivalent_plastic_strain(::ProbeState) = false          # no catch-all: every state names its accessors
+S.return_map(::ProbePlasticity, st::ProbeState, s_tr, G, ctx::S.ConstitutiveContext) =
+    (s_tr, typeof(st)(ctx.p, ctx.ρ, ctx.ρ_e, ctx.K, ctx.e))
+
+@testset "SolidMaterial: coupling interfaces (ConstitutiveContext, volumetric_coupling)" begin
+    V0, dx, dt = 1e-6, 1e-3, 1e-7
+    eos = Basalt(Float64).eos
+    mk(f_ρ, f_p, Δp) = SolidMaterial(eos = eos, elasticity = HypoElasticity{Float64}(2.31e10),
+                                     plasticity = ProbePlasticity(f_ρ, f_p, Δp), ρ = 2790.0)
+    p_eos(ρ, e) = update_eos(eos, init_state(eos), ρ, e)[1].p
+    J  = 0.98
+    F  = cbrt(J) * I3
+    C  = ((cbrt(J) - 1) / dt) * I3
+
+    # neutral coupling: identical to the material without the component
+    ref  = SolidMaterial(eos = eos, elasticity = HypoElasticity{Float64}(2.31e10), ρ = 2790.0)
+    σ_r, st_r = material_model(ref, initial_material_state(ref), F, C, V0, 2790.0 * V0, dt, dx)
+    m1 = mk(1.0, 1.0, 0.0)
+    σ_1, st_1 = material_model(m1, initial_material_state(m1), F, C, V0, 2790.0 * V0, dt, dx)
+    @test σ_1 == σ_r && st_1.e == st_r.e
+
+    # density and pressure factors: the EoS sees ρ_e = f_ρ ρ, p = p_EoS / f_p
+    mat = mk(1.01, 1.2, 0.0)
+    σ, st = material_model(mat, initial_material_state(mat), F, C, V0, mat.ρ * V0, dt, dx)
+    ρ = mat.ρ / J
+    @test st.plastic_state.ρ ≈ ρ && st.plastic_state.ρ_e ≈ 1.01ρ
+    @test st.plastic_state.p ≈ p_eos(1.01ρ, 0.0) / 1.2                  # trial pressure p(ρ_e, e_n)
+    @test st.plastic_state.K > 0 && st.plastic_state.e == 0
+    @test -tr(σ) / 3 ≈ st.eos_state.p / 1.2                              # stored: pure EoS pressure
+
+    # pressure contribution: added to the stress and the trial pressure, NOT stored in the
+    # EoS state (otherwise it would count twice in the next step); a point at rest stays cold
+    mat = mk(1.0, 1.0, 5e7)
+    st0 = initial_material_state(mat)
+    σ, st = material_model(mat, st0, I3, zero(M3), V0, mat.ρ * V0, dt, dx)
+    @test σ ≈ -5e7 * I3 && st.eos_state.p == 0 && st.plastic_state.p == 5e7 && st.e == 0
+    σ2, st2 = material_model(mat, st, I3, zero(M3), V0, mat.ρ * V0, dt, dx)
+    @test σ2 ≈ -5e7 * I3 && st2.e == 0                                 # no accumulation
+
+    # the pipeline is type stable with the context (also Float32) and allocation free
+    m32 = SolidMaterial(eos = Basalt(Float32).eos, elasticity = HypoElasticity{Float32}(2.31f10),
+                        plasticity = ProbePlasticity(1.01f0, 1.1f0, 1f6), ρ = 2790f0)
+    args = (m32, initial_material_state(m32), SMatrix{3,3,Float32,9}(F), SMatrix{3,3,Float32,9}(C),
+            1f-6, 2790f0 * 1f-6, 1f-7, 1f-3)
+    σ32, st32 = @inferred material_model(args...)
+    @test eltype(σ32) === Float32 && st32.plastic_state isa ProbeState{Float32}
+    @test allocs(material_model, args...) == 0
+end
+
 
 @testset "SolidMaterial: fractured particles" begin
     V0, dx, dt = 1e-6, 1e-3, 1e-8
