@@ -457,11 +457,11 @@ has_internal_energy(::SolidMaterial) = true
     W_np1 = g   * elastic_energy(mat.elasticity, el_st, J)
     heat  = (T(0.5) * dt * dot(τ_n + τ_np1, D) - (W_np1 - W_n)) / ρ0
 
-    # 7b. Volume work, trapezoidal in p:  Δv = (det F - J_n) / ρ0
+    # 7b. Volume work, trapezoidal in p:  Δv = 1/ρ_{n+1} - 1/ρ_n = (J - J_n) / ρ0
     #     e = e_n + heat - (½(p_n + p_{n+1}) + q) Δv,   p_{n+1} = p(ρ_{n+1}, e)
     #     Predictor with p_n, then one linearized correction p(e) ≈ p* + k (e - e*):
     #     e = e* - ½ (p* - p_n) Δv / (1 + ½ k Δv)
-    Δv     = (det(F) - J_n) / ρ0    # unregularized J
+    Δv     = (J - J_n) / ρ0
     p_n    = degrade_pressure(mat.damage, st.damage_state, T(th_n.p))   # pressure that acted at t_n
     e_pred = st.e + heat - (p_n + q) * Δv
 
@@ -511,3 +511,4 @@ include("viscosity/bulk_viscosity.jl")
 include("plasticity/j2_plasticity.jl")
 
 include("damage/grady_kipp_damage.jl")
+include("damage/yan_grady_kipp_damage.jl")

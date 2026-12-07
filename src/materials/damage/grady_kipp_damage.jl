@@ -13,12 +13,27 @@
 #   The weakest flaw of the body is (1 / (k V))^(1/m), independent of n_p.
 #
 # Evolution (per particle):
-#   ε       = σ_max / ((1 - D) E)                   local tensile strain
+#   ε       = σ_max / ((1 - D_act) E)               local tensile strain
 #   n_act   = #{ flaws of the particle with ε_j < ε }
 #   dD^⅓/dt = n_act c_g / R_s,   c_g = 0.4 c_l      (c_l: longitudinal wave speed)
 #   R_s     = rs_factor Δx                          growth length, fixed per grid
 #   D^⅓    <= (n_act / n_f)^⅓                       a particle is only completely
 #                                                   destroyed once all its flaws are active
+#
+# Delayed stress response (lag > 0):
+#   The crack density D grows as above, but the stress is degraded with an "acting"
+#   damage D_act that relaxes towards D with the time constant τ = lag Δx / c:
+#       D_act,{n+1} = D_act,n + (D_{n+1} - D_act,n) (1 - exp(-Δt / τ))
+#   A particle whose flaws are activated keeps (part of) its load for ~τ instead of
+#   dropping it within the step in which its trial stress crossed the thresholds.
+#   Without it (lag = 0, D_act = D) the release is instantaneous; at CFL ~ 0.4 a
+#   particle with n_act ≈ n_f goes from D = 0 to D = 1 within ONE step
+#   (Δt n_f c_g / R_s > 1). The stress it sheds loads its neighbour in front, which
+#   fails in the next step: the damage runs as radial "fingers" one particle wide
+#   behind the diverging shock. Yan et al. (2026, Sec. 4.1.5) degrade the stress
+#   one step later and describe exactly this filtering (viscous-like) effect. A lag
+#   in physical time (τ ∝ Δx / c) has the same effect, but does not depend on the
+#   time step (a one-step lag vanishes for Δt -> 0).
 #
 # Storage: the number of flaws differs from particle to particle. They are kept in
 # ONE flat array of the damage model (CSR layout); the particle state only holds
@@ -36,13 +51,15 @@ struct GradyKippDamage{T, V<:AbstractVector{Float32}} <: AbstractDamage
     k::Float64              # Weibull coefficient (1/m^3)
     cg_factor::T            # crack growth speed c_g = cg_factor * c_l
     rs_factor::T            # growth length R_s = rs_factor * dx
-    D_frac::T               # D >= D_frac: particle counts as fractured (isotropic F, no q in expansion)
+    D_frac::T               # D_act >= D_frac: particle counts as fractured (isotropic F, no q in expansion)
     J_max::T                # upper bound of det F for fractured particles
+    lag::T                  # delay of the stress response τ = lag * dx / c (0: immediate)
     flaws::V                # activation strains of all particles (CSR), filled by init_states
 end
 
 """
-    GradyKippDamage{T}(; E, m, k, cg_factor = 0.4, rs_factor = 1.5, D_frac = 0.99, J_max = 10)
+    GradyKippDamage{T}(; E, m, k, cg_factor = 0.4, rs_factor = 1.5, D_frac = 0.99, J_max = 10,
+                       lag = 0)
 
 Grady-Kipp damage with explicit Weibull flaws (Benz & Asphaug 1994, 1995).
 
@@ -51,26 +68,40 @@ default 1.5 dx is the support radius of the quadratic B-spline, the MPM counterp
 of the SPH smoothing length used by miluphcuda (h ≈ 2.8 particle spacings; 1.5 dx
 = 3 spacings at ppc_1d = 2). The former choice, the radius of the particle volume,
 corresponds to rs_factor ≈ 0.31 at ppc_1d = 2.
+
+`lag` delays the response of the stress to the damage by the time constant
+τ = lag * dx / c (c: longitudinal wave speed of the particle). `lag = 0` degrades the
+stress immediately (previous behaviour). `lag ≈ 0.5` corresponds to the one-step
+delay of Yan et al. (2026) at CFL ≈ 0.4, but stays the same in physical time when
+the CFL number is changed.
+
 The flaws are distributed when the body is built (`init_states`), the instance
 created here has none yet.
 """
 function GradyKippDamage{T}(; E, m, k, cg_factor = 0.4, rs_factor = 1.5, D_frac = 0.99, J_max = 10.0,
-                            flaws::AbstractVector{Float32} = Float32[]) where {T}
-    return GradyKippDamage(T(E), Float64(m), Float64(k), T(cg_factor), T(rs_factor), T(D_frac), T(J_max), flaws)
+                            lag = 0.0, flaws::AbstractVector{Float32} = Float32[]) where {T}
+    lag >= 0 || throw(ArgumentError("GradyKippDamage: lag must be ≥ 0, got $lag"))
+    return GradyKippDamage(T(E), Float64(m), Float64(k), T(cg_factor), T(rs_factor), T(D_frac), T(J_max),
+                           T(lag), flaws)
 end
 
 # The flaw array has to move to the device (CuArray -> CuDeviceArray in the kernel)
 Adapt.@adapt_structure GradyKippDamage
 
 struct GradyKippState{T}
-    D::T                # damage
+    D::T                # crack density (damage variable of the flaw model)
+    D_act::T            # damage that degrades the stress (= D for lag = 0)
     first_flaw::Int32   # index of the first flaw of the particle in dm.flaws
     n_flaws::Int32      # number of flaws of the particle (0: flawless, never damaged)
 end
 
+# State without delay (D_act = D), e.g. for tests and hand-made states
+GradyKippState(D::T, first_flaw::Integer, n_flaws::Integer) where {T<:Real} =
+    GradyKippState(D, D, Int32(first_flaw), Int32(n_flaws))
+
 
 # Flawless state, used for type inference and if no flaws are distributed
-init_state(::GradyKippDamage{T}) where {T} = GradyKippState(zero(T), one(Int32), zero(Int32))
+init_state(::GradyKippDamage{T}) where {T} = GradyKippState(zero(T), zero(T), one(Int32), zero(Int32))
 
 # A single particle cannot be initialized on its own: the flaws belong to the body
 init_state(::GradyKippDamage, rng, n_p, V) =
@@ -86,8 +117,9 @@ with the states of all particles.
 """
 function init_states(dm::GradyKippDamage{T}, rng, n_p::Integer, V::Real) where {T}
     flaws, first_flaw, n_flaws = distribute_flaws(rng, n_p, dm.k * Float64(V), dm.m)
-    states = [GradyKippState(zero(T), first_flaw[i], n_flaws[i]) for i in 1:n_p]
-    dm_new = GradyKippDamage(dm.E, dm.m, dm.k, dm.cg_factor, dm.rs_factor, dm.D_frac, dm.J_max, flaws)
+    states = [GradyKippState(zero(T), zero(T), first_flaw[i], n_flaws[i]) for i in 1:n_p]
+    dm_new = GradyKippDamage(dm.E, dm.m, dm.k, dm.cg_factor, dm.rs_factor, dm.D_frac, dm.J_max,
+                             dm.lag, flaws)
     return dm_new, states
 end
 
@@ -141,41 +173,57 @@ end
 
 damage_variable(st::GradyKippState) = st.D
 
-@inline degradation(::GradyKippDamage, st::GradyKippState) = one(st.D) - st.D
-@inline degrade_pressure(::GradyKippDamage, st::GradyKippState, p) = p < zero(p) ? (one(st.D) - st.D) * p : p
-@inline is_fractured(dm::GradyKippDamage, st::GradyKippState) = st.D >= dm.D_frac
+# Everything that concerns the stress uses the acting damage D_act
+@inline degradation(::GradyKippDamage, st::GradyKippState) = one(st.D_act) - st.D_act
+@inline degrade_pressure(::GradyKippDamage, st::GradyKippState, p) = p < zero(p) ? (one(st.D_act) - st.D_act) * p : p
+@inline is_fractured(dm::GradyKippDamage, st::GradyKippState) = st.D_act >= dm.D_frac
 @inline fractured_max_J(dm::GradyKippDamage) = dm.J_max
 
+
+# Relaxation of the acting damage towards D with τ = lag dx / c (exact for constant D)
+@inline function relax_acting_damage(dm::GradyKippDamage, D_act::T, D::T, kin::Kinematics{T}, c) where {T}
+    iszero(dm.lag) && return D
+    D_act >= D && return D
+    τ = dm.lag * kin.dx / max(T(c), eps(T))
+    return D_act + (D - D_act) * (one(T) - exp(-kin.dt / τ))
+end
 
 @inline function update_damage(dm::GradyKippDamage, st::GradyKippState{T}, s, _pl, th,
                                kin::Kinematics{T}, c) where {T}
     n_f = st.n_flaws
     n_f > zero(Int32) || return st                      # flawless particle
 
-    # local tensile strain of the (already damaged) particle
+    # local tensile strain of the (already damaged) particle, with the damage that acts
+    # on the stress
     g     = degradation(dm, st)
     σ     = g * s - degrade_pressure(dm, st, T(th.p)) * I
     ε_eff = max_principal_stress(σ) / (max(g, eps(T)) * dm.E)
+
+    D = st.D
 
     # number of active flaws: the thresholds are sorted, so counting stops at the
     # first one that is not reached
     flaws = dm.flaws
     i0    = st.first_flaw
-    @inbounds ε_eff > flaws[i0] || return st
-    n_act = one(Int32)
-    @inbounds while n_act < n_f && ε_eff > flaws[i0 + n_act]
-        n_act += one(Int32)
+    if @inbounds(ε_eff > flaws[i0])
+        n_act = one(Int32)
+        @inbounds while n_act < n_f && ε_eff > flaws[i0 + n_act]
+            n_act += one(Int32)
+        end
+
+        # growth of the crack volume over the fixed length R_s (independent of the
+        # current particle volume, like the constant smoothing length in SPH)
+        R_s  = dm.rs_factor * kin.dx
+        ΔD13 = kin.dt * n_act * dm.cg_factor * c / R_s
+
+        # damage never heals, but may only grow up to the fraction of active flaws
+        D13 = cbrt(D)
+        D13 = max(D13, min(D13 + ΔD13, cbrt(T(n_act) / T(n_f))))
+        D   = D13^3
     end
 
-    # growth of the crack volume over the fixed length R_s (independent of the
-    # current particle volume, like the constant smoothing length in SPH)
-    R_s  = dm.rs_factor * kin.dx
-    ΔD13 = kin.dt * n_act * dm.cg_factor * c / R_s
-
-    # damage never heals, but may only grow up to the fraction of active flaws
-    D13 = cbrt(st.D)
-    D13 = max(D13, min(D13 + ΔD13, cbrt(T(n_act) / T(n_f))))
-    return GradyKippState(D13^3, st.first_flaw, st.n_flaws)
+    D_act = relax_acting_damage(dm, st.D_act, D, kin, c)  # also relaxes when no flaw grows
+    return GradyKippState(D, D_act, st.first_flaw, st.n_flaws)
 end
 
 
