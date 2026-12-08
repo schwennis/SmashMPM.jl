@@ -298,7 +298,7 @@ end
     #     Δp_{n+1} includes the new damage state (bulking); f_ρ, f_p use the damage of t_n.
     _, _, Δp_np1 = coupling(mat, por_st, pl_st, dm_st, T)
     dpde   = th.dpde_s / th.f_p                                         # ∂p/∂e of the bulk pressure
-    Δv     = (J - J_n) / ρ0
+    Δv     = (det(F) - J_n) / ρ0
     p_n    = T(degrade_pressure(mat.damage, st.damage_state, p_n_raw))  # pressure that acted at t_n
     e_pred = st.e + heat - (p_n + q) * Δv
 
