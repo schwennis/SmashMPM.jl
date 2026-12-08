@@ -1,11 +1,28 @@
+authors = ["Dennis Schwab"]
 name = "SmashMPM"
 uuid = "1b519d5b-d883-4d21-be19-97b13772fea0"
 version = "0.1.0"
-authors = ["Dennis Schwab"]
+
+[compat]
+Adapt = "4.8.0"
+Atomix = "1.7.0"
+CUDA = "6.5.1"
+CairoMakie = "0.15.17"
+Glob = "1.5.0"
+HDF5 = "0.17.4"
+JET = "0.13.5"
+JLD2 = "0.6.7"
+KernelAbstractions = "0.10.9"
+LinearAlgebra = "1.13.0"
+Printf = "1.11.0"
+Random = "1.11.0"
+StaticArrays = "1.9.25"
+StructArrays = "0.7.4"
 
 [deps]
 Adapt = "79e6a3ab-5dfb-504d-930d-738a2a938a0e"
 Atomix = "a9b6321e-bd34-4604-b9c9-b65b8de01458"
+CUDA = "052768ef-5323-5732-b1bb-66c8b64840ba"
 CairoMakie = "13f3f980-e62b-5c42-98c6-ff1f3baf88f0"
 Glob = "c27321d9-0574-5035-807b-f59d2c89b15c"
 HDF5 = "f67ccb44-e63f-5c2f-98bd-6dc0ccc4ba2f"
@@ -18,17 +35,6 @@ Random = "9a3f8284-a2c9-5f02-9a11-845980a1fd5c"
 StaticArrays = "90137ffa-7385-5640-81b9-e52037218182"
 StructArrays = "09ab397b-f2b6-538f-b94a-2f83cf4a842a"
 
-[compat]
-Adapt = "4.8.0"
-Atomix = "1.7.0"
-CairoMakie = "0.15.17"
-Glob = "1.5.0"
-HDF5 = "0.17.4"
-JET = "0.13.5"
-JLD2 = "0.6.7"
-KernelAbstractions = "0.10.9"
-LinearAlgebra = "1.13.0"
-Printf = "1.11.0"
-Random = "1.11.0"
-StaticArrays = "1.9.25"
-StructArrays = "0.7.4"
+[extras]
+CUDA_Compiler_jll = "d1e2174e-dfdc-576e-b43e-73b79eb1aca8"
+CUDA_Runtime_jll = "76a88914-d11a-5bdc-97e0-2f5a05c973a2"

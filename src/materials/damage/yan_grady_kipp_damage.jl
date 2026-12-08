@@ -72,8 +72,13 @@ damage_variable(st::YanGradyKippState) = st.D
 @inline strength_damage(st::YanGradyKippState) = st.D_act  # the strength follows the delayed response
 
 @inline degradation(::YanGradyKippDamage, st::YanGradyKippState) = one(st.D_act) - st.D_act
-@inline degrade_pressure(::YanGradyKippDamage, st::YanGradyKippState, p) = p < zero(p) ? (one(st.D_act) - st.D_act) * p : p
 @inline is_fractured(dm::YanGradyKippDamage, st::YanGradyKippState) = st.D_act >= dm.D_frac
+
+# Tension degraded with (1 - D_act), none at all in fractured particles (see GradyKippDamage)
+@inline function degrade_pressure(dm::YanGradyKippDamage, st::YanGradyKippState, p)
+    p < zero(p) || return p
+    return is_fractured(dm, st) ? zero(p) : (one(st.D_act) - st.D_act) * p
+end
 @inline fractured_max_J(dm::YanGradyKippDamage) = dm.J_max
 
 # s is the ACTING deviator (degraded with D_act by the pipeline, or limited by a yield

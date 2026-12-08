@@ -482,6 +482,14 @@ end
     @test S.degradation(dm, st_d) == 0.75
     @test S.degrade_pressure(dm, st_d, -4.0) == -3.0 && S.degrade_pressure(dm, st_d, 4.0) == 4.0
 
+    # fractured (D_act ≥ D_frac): no tension at all, compression still transmitted
+    st_f = S.GradyKippState(0.995, Int32(1), Int32(3))
+    @test S.degrade_pressure(dm, st_f, -4.0) == 0 && S.degrade_pressure(dm, st_f, 4.0) == 4.0
+    dmy = YanGradyKippDamage{Float64}(E = 53.1e9, m = 8.5, k = 3.0e39)
+    @test S.degrade_pressure(dmy, S.YanGradyKippState(0.25, 0.25, 1e-4, 1.0, 10.0), -4.0) == -3.0
+    @test S.degrade_pressure(dmy, S.YanGradyKippState(0.995, 0.995, 1e-4, 1.0, 10.0), -4.0) == 0
+    @test S.degrade_pressure(dmy, S.YanGradyKippState(0.995, 0.995, 1e-4, 1.0, 10.0), 4.0) == 4.0
+
     # analytic largest eigenvalue = LAPACK
     rng = Xoshiro(5)
     @test maximum(1:100) do _
@@ -969,14 +977,51 @@ end
     @test σ(mat, cbrt(2.0) * I3) ≈ σ(nov, cbrt(2.0) * I3)
     @test tr(σ(mat, 0.9 * I3)) < tr(σ(nov, 0.9 * I3))
 
-    # clamped J does no volume work; J > 1 uses the reference sound speed
+    # At the clamp J = J_max the volume work uses det F of the velocity field, not the
+    # clamped J: a hot expanded fragment (p > 0) that keeps expanding cools down
+    # (Δv = 0 at the clamp created energy out of nothing).
     _, st1 = material_model(mat, with_energy(stf, 5e7), (I3 + 1e4dt * I3) * cbrt(dm.J_max) * I3, 1e4 * I3, V0, m, dt, dx)
-    @test st1.e ≈ 5e7
+    @test S.bulk_pressure(mat, st1) > 0 && st1.e < 5e7
+
+    # Cold elastic expansion: c_0 is the lower bound of c_b (cold Tillotson c_b < c_0)
     _, st2 = material_model(mat, st0, 1.3 * I3, zero(M3), V0, m, 0.0, dx)
     @test st2.c ≈ sqrt(S.reference_soundspeed(mat.eos)^2 + 4 * 2.31e10 / (3 * mat.ρ / 1.3^3))
+
+    # Hot expanded gas keeps its own c_b if it exceeds c_0 (J > 1 no longer forces c_0)
+    nod = Basalt(Float64; damage = :no_damage)
+    sth = with_energy(initial_material_state(nod), 2e8)
+    _, st_h = material_model(nod, sth, cbrt(1.5) * I3, zero(M3), V0, m, 0.0, dx)
+    c_hot = S.update_eos(nod.eos, sth.eos_state, nod.ρ / 1.5, st_h.e)[2]
+    @test c_hot > 2 * S.reference_soundspeed(nod.eos)
+    @test st_h.c ≈ sqrt(max(c_hot, S.reference_soundspeed(nod.eos))^2 + 4 * 2.31e10 / (3 * nod.ρ / 1.5))
+
 
     # extreme compression in one step stays finite
     Cx = -2e6 * I3
     _, st3 = material_model(mat, st0, I3 + Cx * 1e-7, Cx, V0, m, 1e-7, dx)
     @test isfinite(st3.e) && st3.e > 0
+
+    # ... and its sound speed sees the NEW energy: c_b(ρ, e_{n+1}) > c_b(ρ, e_n) after the
+    # shock heating, the CFL step must follow the larger value
+    ρ3   = mat.ρ / det(I3 + Cx * 1e-7)
+    c_e0 = S.update_eos(mat.eos, st0.eos_state, ρ3, 0.0)[2]
+    c_e1 = S.update_eos(mat.eos, st0.eos_state, ρ3, st3.e)[2]
+    @test c_e1 > c_e0 && st3.c >= c_e1
+
+    # Fractured particles carry no shear: the elastic state is reset, the stored (degraded)
+    # energy g_n W_n goes into heat, G (and c) stays bounded
+    D_f = 0.995                                               # ≥ D_frac, g_n = 0.005
+    s_n = @SMatrix [0.0 2e8 0.0; 2e8 0.0 0.0; 0.0 0.0 0.0]
+    for (el_sym, el_n) in ((:hypoelastic, S.HypoElasticState(s_n)),
+                           (:hyperelastic, S.HyperElasticState(SMatrix{3, 3}(Diagonal([1.5, 1 / 1.5, 1.0])))))
+        mf  = Basalt(Float64; elasticity = el_sym, damage = dm)
+        st_n = S.remake_state(with_damage(initial_material_state(mf), D_f); elastic_state = el_n)
+        W_n = (1 - D_f) * S.elastic_energy(mf.elasticity, el_n, 1.0)
+        σ5, st5 = material_model(mf, st_n, I3, zero(M3), V0, m, 0.0, dx)
+        @test st5.elastic_state == init_state(mf.elasticity)
+        @test norm(σ5 - tr(σ5) / 3 * I3) < 1e-6 * norm(σ5) + 1e-6
+        @test W_n > 0
+        @test st5.e ≈ W_n / mf.ρ rtol = 1e-10
+        @test st5.c <= sqrt(S.reference_soundspeed(mf.eos)^2 + 4 * 2.31e10 / (3 * mf.ρ)) * (1 + 1e-12)
+    end
 end

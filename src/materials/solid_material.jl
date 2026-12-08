@@ -32,6 +32,8 @@
 #   4. Elastic trial   s_tr, el_tr, G = elastic_trial(elasticity, el_n, kin)
 #   5. Plasticity      s, pl = return_map(plasticity, pl_n, s_tr, G, ctx)
 #                      el    = consistent_elastic_state(elasticity, el_tr, s, kin)
+#   5b. Fractured      s = 0, el = init_state if damage degrades the deviator
+#                      (released energy -> heat in step 9a)
 #   6. Recoupling      plastic volume change (dilatancy) changed (f_ρ, f_p, Δp): EoS again
 #   7. Damage          dm = update_damage(damage, dm_n, g_n s, Δεp, ctx),   s = g s
 #                      (g = 1 if the yield surface already contains D)
@@ -39,7 +41,9 @@
 #   9. Energy          heat = [½(τ_n + τ_{n+1}) : D dt - ΔW_el] / ρ0
 #                      e    = e_n + heat - (½(p_n + p_{n+1}) + q)(J - J_n) / ρ0   (trapezoidal, implicit in p)
 #  10. EoS correction  p_{n+1} = degrade_pressure(damage, (p_s + ∂p_s/∂e Δe) / f_p + Δp_{n+1})
-#  11. Assembly        σ = s - (p + q) I,   c = √(c_b² + g 4G / (3ρ))
+#                      (fractured: no tension, p_{n+1} >= 0)
+#  11. Assembly        σ = s - (p + q) I,   c = √(c_b² + g 4G / (3ρ)),
+#                      c_b = max(c_b(e_n), c_b(e_{n+1})), expanded: c_b >= c_0
 #
 # Steps 9-11 are generic: they only use the interface functions, so they are
 # correct for every combination of components.
@@ -198,6 +202,9 @@ end
 # expanded Tillotson branch, Murnaghan cutoff) -> reference sound speed.
 @inline elastically_expanded(mat::SolidMaterial, ρ_e::T) where {T} = ρ_e < T(reference_density(mat.eos))
 
+# NaN/Inf of a sound speed -> 0, so that `max` with other estimates stays usable
+@inline _finite_or_zero(x::T) where {T} = isfinite(x) ? x : zero(T)
+
 """
     coupled_eos(mat, st, ρ, (f_ρ, f_p, Δp)) -> NamedTuple
 
@@ -255,6 +262,20 @@ end
     s, pl_st = return_map(mat.plasticity, st.plastic_state, s_tr, G, ctx)
     el_st    = consistent_elastic_state(mat.elasticity, el_tr, s, kin)
     Δεp      = T(equivalent_plastic_strain(pl_st)) - ctx.εp
+
+    # 5b. Fractured particles (damage of t_n) carry no shear. Without the reset the
+    #     undegraded elastic state (hypo: s, hyper: b̄ₑ) keeps growing with the noisy
+    #     velocity gradient: g s with g <= 1 - D_frac becomes a real stress, and for
+    #     hyperelasticity G = μ tr(b̄ₑ) / 3J and with it c explode (tiny time step).
+    #     The stored energy g_n W_n is released into heat by step 9a automatically
+    #     (τ_{n+1} = 0, W_{n+1} = 0).
+    #     Only if the damage model degrades the deviator: a yield surface that contains D
+    #     (Collins, Lundborg) bounds s itself, and the rubble keeps its friction Y_d(p).
+    if damage_degrades_deviator(mat.plasticity) && is_fractured(mat.damage, st.damage_state)
+        s     = zero(s)
+        el_st = init_state(mat.elasticity)
+        G     = min(G, oftype(G, shear_modulus(mat.elasticity)))   # stiffness of the reset state
+    end
 
     # 6. Recoupling: the plastic state changed the volume of the matrix (dilatancy J_p)
     #    -> EoS at the new elastic density. Linearized this is p* + K qψ Δλ, the pressure
@@ -319,7 +340,20 @@ end
 
     # 11. Sound speed and assembly of σ. For porous material c_b is the sound speed of
     #     the matrix: an upper bound during compaction (safe for the CFL condition).
-    c_b = elastically_expanded(mat, th.ρ_e) ? T(reference_soundspeed(mat.eos)) : th.c_b
+    #     c_b is the maximum of the EoS at the old AND the new energy: a particle that
+    #     is compressed and heated strongly within one step has p ≫ ρ c_b(e_n)², and a
+    #     time step from c_b(e_n) lets it expand several times over in the next step
+    #     (e → -1000 MJ/kg, |v| > 20 km/s). Barotropic EoS (∂p/∂e = 0) skip the second call.
+    #     In expansion c_0 is only a lower bound (cold expanded Tillotson branch is
+    #     unreliable), hot expanded gas keeps its larger c_b.
+    c_b = _finite_or_zero(th.c_b)
+    if !iszero(th.dpde_s)
+        _, c_b_np1 = update_eos(mat.eos, th.eos_0, th.ρ_e, e)
+        c_b = max(c_b, _finite_or_zero(T(c_b_np1)))
+    end
+    if elastically_expanded(mat, th.ρ_e)
+        c_b = max(c_b, T(reference_soundspeed(mat.eos)))
+    end
     c   = sqrt(c_b^2 + g * 4G / (3ρ))
     σ   = s - (p + q) * I3
 

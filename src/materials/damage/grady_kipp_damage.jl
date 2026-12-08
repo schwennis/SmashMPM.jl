@@ -179,8 +179,16 @@ damage_variable(st::GradyKippState) = st.D
 
 # Everything that concerns the stress uses the acting damage D_act
 @inline degradation(::GradyKippDamage, st::GradyKippState) = one(st.D_act) - st.D_act
-@inline degrade_pressure(::GradyKippDamage, st::GradyKippState, p) = p < zero(p) ? (one(st.D_act) - st.D_act) * p : p
 @inline is_fractured(dm::GradyKippDamage, st::GradyKippState) = st.D_act >= dm.D_frac
+
+# Tension is degraded with (1 - D_act); fractured particles carry no tension at all.
+# Otherwise the residual (1 - D_frac) of the cold Tillotson tension at J = J_max
+# (-9 GPa nylon, -24 GPa basalt) would still pull fragments together. Compression
+# is always transmitted.
+@inline function degrade_pressure(dm::GradyKippDamage, st::GradyKippState, p)
+    p < zero(p) || return p
+    return is_fractured(dm, st) ? zero(p) : (one(st.D_act) - st.D_act) * p
+end
 @inline fractured_max_J(dm::GradyKippDamage) = dm.J_max
 
 
