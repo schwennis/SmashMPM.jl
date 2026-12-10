@@ -241,7 +241,7 @@ end
 @testset "YieldPlasticity: Lundborg-Yan, dilatant flow (Yan et al. 2026)" begin
     μ, K, ρ = 2.31e10, 2.53e10, 2700.0
     Y0, Ym, μi, μd, qψ = 90e6, 1.5e9, 1.5, 0.8, 0.256
-    pl  = LundborgPlasticity(; Y0, Ym, μi, μd, qψ)
+    pl  = LundborgPlasticity(; Y0, Ym, μi, μd, qψ, εv_max = Inf)     # flow law without cap
     ctx(p; D = 0.0, e = 0.0) = (p = p, e = e, K = K, ρ = ρ, D = D)
     Ys(pl, p, D = 0.0) = S.yield_strength(pl.strength, p, 0.0, D, 1.0)[1:2]     # (Y, ∂Y/∂p)
     τ_of(s) = norm(s) / sqrt(2)
@@ -282,10 +282,11 @@ end
         τ_tr = x * max(Ys(pl, p, D)[1], 1e6)
         s, st = S.return_map(pl, st0, τ_tr * dir, μ, ctx(p; D))
         Δλ = (τ_tr - τ_of(s)) / μ
-        e_cons   = max(e_cons, abs(τ_of(s) - Ys(pl, p + K * qψ * Δλ, D)[1]) / τ_tr)
+        qe = p > 0 ? qψ : 0.0                                    # no dilatancy without compression
+        e_cons   = max(e_cons, abs(τ_of(s) - Ys(pl, p + K * qe * Δλ, D)[1]) / τ_tr)
         e_dir    = iszero(s) ? e_dir : max(e_dir, norm(s / τ_of(s) - dir))   # s = 0: rubble in tension
-        e_strain = max(e_strain, abs(st.eps_v - qψ * Δλ) / Δλ,
-                       abs(st.eps_p - Δλ * sqrt(1 / 3 + 2 / 9 * qψ^2)) / Δλ)
+        e_strain = max(e_strain, abs(st.eps_v - qe * Δλ) / Δλ,
+                       abs(st.eps_p - Δλ * sqrt(1 / 3 + 2 / 9 * qe^2)) / Δλ)
         heat_ok &= st.Q >= 0
     end
     @test e_cons < 1e-12 && e_dir < 1e-12 && e_strain < 1e-12 && heat_ok
@@ -311,11 +312,49 @@ end
     @test τ_of(s_h) ≈ Y0 / 2 rtol = 1e-12
     @test iszero(s_m)
 
+    # no bulking in tension / at p = 0 (fragment cloud, Y = 0, full return every step):
+    # otherwise ε_v grows with every step of shear noise, J_p ρ > ρ0 at fixed J and the
+    # EoS creates pressure out of nothing (runaway of PolyPIC impact runs)
+    for D in (0.0, 1.0), p in (-1e8, 0.0)
+        _, st_t = S.return_map(pl, st0, 30Y0 * dir, μ, ctx(p; D))
+        @test st_t.eps_v == 0 && st_t.eps_p > 0
+    end
+
     # dilatancy cap: no further plastic volume strain once ε_v^p = εv_max
     cap = LundborgPlasticity(; Y0, Ym, μi, μd, qψ, εv_max = 0.01)
     _, st_c = S.return_map(cap, PS(0.0, 0.01, 0.0), 3Y0 * dir, μ, ctx(1e8))
     _, st_u = S.return_map(cap, PS(0.0, 0.0099, 0.0), 30Y0 * dir, μ, ctx(1e8))
-    @test st_c.eps_v == 0.01 && st_u.eps_v == 0.01 && st_c.eps_p > 0
+    @test st_c.eps_v == 0.01 && isapprox(st_u.eps_v, 0.01; rtol = 1e-12) && st_c.eps_p > 0
+    @test LundborgPlasticity(; Y0, Ym, μi, μd, qψ).flow.εv_max ≈ log(1.25)   # default cap
+
+    # the step that reaches the cap is split: up to Δλ_c the pressure rises by K qψ Δλ,
+    # beyond it the flow is isochoric. On the surface at p* + K (εv_max - εv_n) and
+    # εp = β Δλ_c + β0 (Δλ - Δλ_c)
+    s_s, st_s = S.return_map(cap, PS(0.0, 0.0099, 0.0), 30Y0 * dir, μ, ctx(1e8))
+    Δλ  = (30Y0 - τ_of(s_s)) / μ
+    Δλc = (0.01 - 0.0099) / qψ
+    @test Δλ > Δλc
+    @test τ_of(s_s) ≈ Ys(cap, 1e8 + K * 1e-4)[1] rtol = 1e-10
+    @test st_s.eps_p ≈ sqrt(1 / 3 + 2 / 9 * qψ^2) * Δλc + sqrt(1 / 3) * (Δλ - Δλc) rtol = 1e-10
+
+    # pressure cutoff (Collins 2014): qψ (1 - p/p_lim), none above p_lim
+    pl_lim = LundborgPlasticity(; Y0, Ym, μi, μd, qψ, εv_max = Inf, p_lim = 4e8)
+    _, st_h = S.return_map(pl_lim, st0, 30Y0 * dir, μ, ctx(2e8))
+    _, st_a = S.return_map(pl_lim, st0, 30Y0 * dir, μ, ctx(5e8))
+    @test st_h.eps_v > 0 && st_a.eps_v == 0
+    @test S.dilatancy(pl_lim.flow, st0, 2e8, 1.0, Float64) ≈ qψ / 2
+    # molten (θ = 0): no bulking
+    @test S.dilatancy(pl.flow, st0, 2e8, 0.0, Float64) == 0
+
+    # isochoric shear of one particle with the default cap: J_p and p stay bounded
+    # (without the cap: J_p = 12.7, p = 4300 GPa at γ = 10)
+    let st = st0, s = zero(M3), pd = LundborgPlasticity(; Y0, Ym, μi, μd, qψ), γ̇ = 1e-3
+        for _ in 1:10_000                                  # γ = 10
+            p = 1e8 + K * st.eps_v                         # EoS of the matrix ρ_e = J_p ρ
+            s, st = S.return_map(pd, st, s + 2μ * γ̇ * M3(0, 0.5, 0, 0.5, 0, 0, 0, 0, 0), μ, ctx(p))
+        end
+        @test st.eps_v ≈ log(1.25) rtol = 1e-12
+    end
 
     # constructors: precision from the strength parameters, invalid parameters fail early
     p32 = LundborgPlasticity(; Y0 = 1f6, Ym = 1f9, μi = 1.5f0, μd = 0.8f0, qψ = 0.2)
@@ -466,12 +505,20 @@ end
 
     # tension with ε = 2.5e-4: two active flaws, dD^⅓/dt = n_act c_g / R_s, D <= n_act / n_f
     p_t = -2.5e-4 * dmf.E
-    R_s = cbrt(3 * V / n_p / (4π))
+    R_s = dmf.rs_factor * k(1.0).dx                                 # growth length rs_factor dx
     @test cbrt(upd(st, p_t, 1e-11).D) ≈ 1e-11 * 2 * 0.4c / R_s
     st_max = upd(st, p_t, 1.0)
     @test st_max.D ≈ 2 / 3
     @test upd(st_max, -0.5e-4 * dmf.E, 1.0) == st_max                # damage never heals
     @test upd(st_max, -1e-3 * dmf.E, 1.0).D == 1                     # all flaws active: destroyed
+
+    # crack strain from the UNDAMAGED stress ε = σ_max / E: a half damaged particle whose
+    # undegraded deviator is just below the weakest flaw does not grow. (Before:
+    # σ / ((1 - D) E) doubled ε when the yield surface contains D, Lundborg/Collins.)
+    st_h  = S.GradyKippState(0.5, Int32(1), Int32(3))
+    s_dev = 0.9e-4 * dmf.E * M3(1, 0, 0, 0, -0.5, 0, 0, 0, -0.5)    # σ_max = 0.9e-4 E
+    @test S.update_damage(dmf, st_h, s_dev, 0.0, (p = 0.0, kin = k(1e-7), c = c)) == st_h
+    @test S.update_damage(dmf, st_h, 1.2 * s_dev, 0.0, (p = 0.0, kin = k(1e-7), c = c)).D > 0.5
 
     # delayed response: the strength sees the acting damage D_act, export / contact see D
     st_lag = S.GradyKippState(0.9, 0.3, Int32(1), Int32(3))
@@ -1024,4 +1071,20 @@ end
         @test st5.e ≈ W_n / mf.ρ rtol = 1e-10
         @test st5.c <= sqrt(S.reference_soundspeed(mf.eos)^2 + 4 * 2.31e10 / (3 * mf.ρ)) * (1 + 1e-12)
     end
+end
+
+
+@testset "Yield surface sees the acting (degraded) tension" begin
+    # Lundborg (damage in the yield surface) + Grady-Kipp, D_act = 0.5, under tension:
+    # raw Tillotson p ≈ -100 MPa lies below the tensile apex p_t ≈ -56 MPa (Y_i = 0), the
+    # acting (1 - D) p ≈ -50 MPa above it (Y > 0). The small elastic shear must survive.
+    V0, dx, dt = 1e-6, 1e-3, 1e-7
+    mat = Basalt(Float64; plasticity = :lundborg)
+    st  = with_damage(initial_material_state(mat), 0.5)
+    J   = 1 / (1 - 100e6 / mat.eos.A)
+    C   = M3(0, 0, 0, 1e3, 0, 0, 0, 0, 0)                    # ∂v_x/∂y = 1e3 /s
+    F   = (I3 + dt * C) * cbrt(J) * I3
+    σ, st1 = material_model(mat, st, F, C, V0, mat.ρ * V0, dt, dx)
+    @test S.pressure(st1.eos_state) < -90e6                   # raw tension of the EoS
+    @test σ[1, 2] ≈ S.shear_modulus(mat.elasticity) * 1e3 * dt rtol = 0.05   # elastic, not cut to 0
 end

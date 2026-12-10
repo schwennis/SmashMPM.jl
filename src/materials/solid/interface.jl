@@ -239,8 +239,9 @@ The tensile pressure is degraded by `degrade_pressure` in both cases.
 """
     update_damage(dm, dm_state, s, Δεp, ctx) -> dm_state_new
 
-- `s`:   deviator that ACTS on the particle with the damage of t_n (degraded with
-         `degradation`, or unchanged if the yield surface contains the damage)
+- `s`:   UNDEGRADED deviator of t_{n+1} (after the return map, before `degradation`);
+         together with the undegraded `ctx.p` it is the stress of the undamaged
+         material, so tensile models get the strain as σ_max / E
 - `Δεp`: equivalent plastic strain increment of this step
 Tensile models use s and `ctx.p`, strain based models Δεp.
 """

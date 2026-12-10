@@ -81,16 +81,18 @@ damage_variable(st::YanGradyKippState) = st.D
 end
 @inline fractured_max_J(dm::YanGradyKippDamage) = dm.J_max
 
-# s is the ACTING deviator (degraded with D_act by the pipeline, or limited by a yield
-# surface that contains D), see GradyKippDamage.
+# s is the UNDEGRADED deviator of t_{n+1} (after the return map), see GradyKippDamage.
 @inline function update_damage(dm::YanGradyKippDamage, st::YanGradyKippState{T}, s, Δεp, ctx) where {T}
     st.n_f > zero(T) || return st
     kin, c = ctx.kin, ctx.c
 
-    # local tensile strain with the stress that actually acts
-    g     = degradation(dm, st)
-    σ     = s - degrade_pressure(dm, st, T(ctx.p)) * I
-    ε_eff = max_principal_stress(σ) / (max(g, eps(T)) * dm.E)
+    # local tensile strain from the UNDAMAGED stress (s undegraded, ctx.p undegraded):
+    # ε = σ_max / E. Benz & Asphaug write σ_damaged / ((1 - D) E), which is the same only
+    # if the whole tensor is scaled with (1 - D); with a yield surface that contains D
+    # (Lundborg, Collins: deviator not degraded) that form overestimated ε by 1/(1 - D)
+    # and accelerated the damage itself.
+    σ     = s - T(ctx.p) * I
+    ε_eff = max_principal_stress(σ) / dm.E
 
     D = st.D
     if ε_eff > st.ε_min

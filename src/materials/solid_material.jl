@@ -35,7 +35,7 @@
 #   5b. Fractured      s = 0, el = init_state if damage degrades the deviator
 #                      (released energy -> heat in step 9a)
 #   6. Recoupling      plastic volume change (dilatancy) changed (f_ρ, f_p, Δp): EoS again
-#   7. Damage          dm = update_damage(damage, dm_n, g_n s, Δεp, ctx),   s = g s
+#   7. Damage          dm = update_damage(damage, dm_n, s, Δεp, ctx),   s = g s   (s, ctx.p undegraded)
 #                      (g = 1 if the yield surface already contains D)
 #   8. Viscosity       q = viscous_pressure(viscosity, kin, c_n)   (0 in expanded fragments)
 #   9. Energy          heat = [½(τ_n + τ_{n+1}) : D dt - ΔW_el] / ρ0
@@ -258,8 +258,15 @@ end
     # 4. Elastic predictor
     s_tr, el_tr, G = elastic_trial(mat.elasticity, st.elastic_state, kin)
 
-    # 5. Plastic corrector (on the undegraded deviator)
-    s, pl_st = return_map(mat.plasticity, st.plastic_state, s_tr, G, ctx)
+    # 5. Plastic corrector (on the undegraded deviator). The yield surface sees the
+    #    pressure that ACTS (tension degraded with D_act of t_n, 0 when fractured): a
+    #    partially broken particle under tension would otherwise be evaluated with the full
+    #    Tillotson tension and Y_i(p) of Lundborg/Collins would vanish too early. The
+    #    pressure range of the dilatancy follows the same pressure. Damage and EoS keep
+    #    the undegraded ctx.p.
+    ctx_pl = with_thermo(ctx, ctx.ρ_e, T(degrade_pressure(mat.damage, st.damage_state, ctx.p)),
+                         ctx.K, ctx.temperature)
+    s, pl_st = return_map(mat.plasticity, st.plastic_state, s_tr, G, ctx_pl)
     el_st    = consistent_elastic_state(mat.elasticity, el_tr, s, kin)
     Δεp      = T(equivalent_plastic_strain(pl_st)) - ctx.εp
 
@@ -286,10 +293,11 @@ end
         ctx = with_thermo(ctx, th.ρ_e, th.p, th.K, th.temperature)
     end
 
-    # 7. Damage. It sees the deviator that acts with the damage of t_n; g = 1 if the
-    #    yield surface contains the damage (Collins, Lundborg-Yan).
+    # 7. Damage. It sees the undamaged stress (s and ctx.p undegraded) and converts it
+    #    to a strain with the undamaged modulus; g = 1 if the yield surface contains the
+    #    damage (Collins, Lundborg-Yan).
     g_n   = T(deviator_degradation(mat, st.damage_state))
-    dm_st = update_damage(mat.damage, st.damage_state, g_n * s, Δεp, ctx)
+    dm_st = update_damage(mat.damage, st.damage_state, s, Δεp, ctx)
     g     = T(deviator_degradation(mat, dm_st))
     s     = g * s
 
@@ -367,7 +375,6 @@ end
 include("eos/murnaghan_eos.jl")
 include("eos/tillotson_eos.jl")
 
-include("porosity/epsilon_alpha_porosity.jl")
 
 include("elasticity/hyperelasticity.jl")
 include("elasticity/hypoelasticity.jl")
@@ -376,7 +383,6 @@ include("viscosity/bulk_viscosity.jl")
 
 include("plasticity/yield_plasticity.jl")
 include("plasticity/j2_plasticity.jl")
-include("plasticity/collins_plasticity.jl")
 include("plasticity/lundborg_plasticity.jl")
 
 include("damage/grady_kipp_damage.jl")

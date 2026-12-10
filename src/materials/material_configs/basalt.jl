@@ -11,7 +11,8 @@ Symbols can be passed to use provided values instead.
   pressure dependent strengths), `:no_damage`.
 - `plasticity` (all shear strengths Y are compared with √J2):
   - `:lundborg`: modified Lundborg model of Yan et al. (2026), Table 6
-    (Y0 = 90 MPa, Ym = 1.5 GPa, μi = 1.5, μd = 0.8, qψ = 0.256, dilatant flow).
+    (Y0 = 90 MPa, Ym = 1.5 GPa, μi = 1.5, μd = 0.8, qψ = 0.256, dilatant flow with the
+    default bulking cap εv_max = ln 1.25 of `LundborgPlasticity`).
     Laboratory case of Table 4: `LundborgPlasticity(; Y0 = 10e6, Ym = 3.5e9, μi = 1.5, μd = 0.8, qψ = 0.256)`.
   - `:collins`: Collins et al. (2004) as in miluphcuda, parameters of its example
     examples/impact/material.cfg (Y0 = 0.1 MPa, Ym = 1.5 GPa, μi = tan 0.98, μd = tan 0.675,

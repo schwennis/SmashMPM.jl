@@ -110,30 +110,54 @@ Evaluated once per step with the state of t_n (fixed during the return map).
 struct RadialReturn <: AbstractFlowRule end
 
 """
-    DilatantFlow(; qψ, εv_max = Inf)
+    DilatantFlow(; qψ, εv_max = Inf, p_lim = Inf)
 
 Non-associated flow with the plastic potential ψ = τ - qψ p (Yan et al. 2026, Eq. 5, 6).
 The plastic volume strain ε_v = ln J_p is stored and enters the EoS via ρ_e = J_p ρ.
-`εv_max` caps it (maximum bulking ln(1/(1 - φ_max))), afterwards the flow is isochoric.
+
+Bulking has to be bounded, otherwise it feeds itself: at fixed total volume J_p raises
+ρ_e, the EoS pressure, the frictional strength Y(p) and with it the next plastic step
+(isochoric shear of one particle: J_p = 12.7, p = 4300 GPa at γ = 10; fragment clouds
+of an impact: e → -10⁸ MJ/kg). The coefficient of a step is
+
+    qψ_eff = qψ (1 - p/p_lim)   for 0 < p < p_lim, ε_v < εv_max and θ > 0, otherwise 0
+
+- `εv_max`: cap of ln J_p (maximum bulking ln(1/(1 - φ_max)) for a dilatant porosity
+  φ_max). The step that reaches it is split exactly, afterwards the flow is isochoric.
+- `p_lim`:  pressure at which the grains are crushed instead of riding over each other
+  (Collins 2014: bulking decreases with pressure and stops at a limit pressure).
+- no bulking without grain contact (p ≤ 0: tension, fragment clouds; with Y ≈ 0 every
+  step would be a full return and ε_v would grow with every step of shear noise) and
+  in molten material (θ = 0).
 """
 struct DilatantFlow{T} <: AbstractFlowRule
     qψ::T           # dilatancy coefficient
     εv_max::T       # upper bound of the plastic volume strain ln J_p
+    p_lim::T        # pressure at which the dilatancy has dropped (linearly) to zero
 end
-function DilatantFlow(; qψ, εv_max = Inf)
+function DilatantFlow(; qψ, εv_max = Inf, p_lim = Inf)
     qψ >= 0 || throw(ArgumentError("DilatantFlow: qψ ≥ 0 required"))
     εv_max >= 0 || throw(ArgumentError("DilatantFlow: εv_max ≥ 0 required"))
-    T = float(promote_type(typeof(qψ), typeof(εv_max)))
-    return DilatantFlow{T}(T(qψ), T(εv_max))
+    p_lim > 0 || throw(ArgumentError("DilatantFlow: p_lim > 0 required"))
+    T = float(promote_type(typeof(qψ), typeof(εv_max), typeof(p_lim)))
+    return DilatantFlow{T}(T(qψ), T(εv_max), T(p_lim))
 end
 
-"Effective dilatancy coefficient of this step (0 once the bulking cap is reached)."
-@inline dilatancy(::RadialReturn, st, ::Type{T}) where {T} = zero(T)
-@inline dilatancy(fl::DilatantFlow, st, ::Type{T}) where {T} = T(st.eps_v) < T(fl.εv_max) ? T(fl.qψ) : zero(T)
+"""
+    dilatancy(flow, st, p, θ, T) -> qψ_eff
 
-"Plastic volume strain after the step, with the cap of the flow rule."
-@inline cap_volume_strain(::RadialReturn, εv) = εv
-@inline cap_volume_strain(fl::DilatantFlow, εv::T) where {T} = min(εv, T(fl.εv_max))
+Effective dilatancy coefficient of this step at the trial pressure `p` and the
+softening factor `θ` (both fixed during the return map).
+"""
+@inline dilatancy(::RadialReturn, st, p, θ, ::Type{T}) where {T} = zero(T)
+@inline function dilatancy(fl::DilatantFlow, st, p, θ, ::Type{T}) where {T}
+    active = p > zero(T) && θ > zero(T) && T(st.eps_v) < T(fl.εv_max)
+    return active ? T(fl.qψ) * max(one(T) - T(p) / T(fl.p_lim), zero(T)) : zero(T)
+end
+
+"Room of the plastic volume strain up to the cap of the flow rule."
+@inline volume_room(::RadialReturn, st, ::Type{T}) where {T} = T(Inf)
+@inline volume_room(fl::DilatantFlow, st, ::Type{T}) where {T} = max(T(fl.εv_max) - T(st.eps_v), zero(T))
 
 
 # ---------------------------------------------------------------------------- #
@@ -200,9 +224,16 @@ const RETURN_MAP_MAX_ITER = 50     # bound for the GPU; Newton needs 1-4 steps
     τ_tr - max(Y, zero(T)) > zero(T) || return s_tr, st   # elastic step: (•)_{n+1} = (•)_tr
 
     # 2. Safeguarded Newton iteration on Δλ
-    qψ = dilatancy(pl.flow, st, T)
-    Kq = qψ > zero(T) ? T(ctx.K) * qψ : zero(T)            # ctx.K is only read with dilatancy
-    β  = sqrt(one(T) / 3 + T(2) / 9 * qψ^2)                 # Δεp = β Δλ
+    #    Dilatancy only under compression, below p_lim, not molten and below the cap (see
+    #    DilatantFlow). The step is split exactly at the cap: up to Δλ_c = room / qψ the flow
+    #    is dilatant (p rises by K qψ Δλ, Δεp = β Δλ), beyond it isochoric (Δεp = β0 Δλ).
+    qψ  = dilatancy(pl.flow, st, p_tr, θ, T)
+    Kq  = qψ > zero(T) ? T(ctx.K) * qψ : zero(T)           # ctx.K is only read with dilatancy
+    β   = sqrt(one(T) / 3 + T(2) / 9 * qψ^2)                # dilatant part
+    β0  = sqrt(one(T) / 3)                                  # isochoric part
+    Δλc = qψ > zero(T) ? volume_room(pl.flow, st, T) / qψ : T(Inf)
+    p_of(x)  = p_tr + Kq * min(x, Δλc)
+    εp_of(x) = εp_n + β * min(x, Δλc) + β0 * max(x - Δλc, zero(T))
 
     lo, hi = zero(T), τ_tr / G
     Δλ  = zero(T)
@@ -212,24 +243,24 @@ const RETURN_MAP_MAX_ITER = 50     # bound for the GPU; Newton needs 1-4 steps
     for _ in 1:RETURN_MAP_MAX_ITER
         Δλ_new = Δλ - r / dr
         Δλ = lo <= Δλ_new <= hi ? Δλ_new : (lo + hi) / 2      # also catches NaN and dr ≥ 0
-        Y, H_p, H_ε = yield_strength(pl.strength, p_tr + Kq * Δλ, εp_n + β * Δλ, D, θ)
+        Y, H_p, H_ε = yield_strength(pl.strength, p_of(Δλ), εp_of(Δλ), D, θ)
         positive = Y > zero(T)
         r  = τ_tr - G * Δλ - (positive ? Y : zero(T))
         abs(r) <= tol && break
         r > zero(T) ? (lo = Δλ) : (hi = Δλ)
         hi - lo <= eps(T) * hi && break
-        dr = -(G + (positive ? Kq * H_p + β * H_ε : zero(T)))
+        dr = -(G + (positive ? (Δλ < Δλc ? Kq * H_p + β * H_ε : β0 * H_ε) : zero(T)))
     end
 
     # 3. Update: deviator, pressure (only for the heat; the stored pressure comes from
-    #    the EoS at ρ_e = J_p ρ), plastic strains and heat σ : Δε^p = Δλ (τ - qψ p)
-    #    per unit mass (Yan et al. Eq. 40). Non-associated dilatancy under high pressure
-    #    may do negative work -> heat ≥ 0.
-    τ  = max(τ_tr - G * Δλ, zero(T))
-    s  = (τ / τ_tr) * s_tr
-    p  = p_tr + Kq * Δλ
-    ΔQ = max(Δλ * (τ - qψ * p), zero(T)) / T(ctx.ρ)
-
-    εv = cap_volume_strain(pl.flow, T(st.eps_v) + qψ * Δλ)
-    return s, PlasticState{S}(S(εp_n + β * Δλ), S(εv), S(T(st.Q) + ΔQ))   # keeps the stored precision
+    #    the EoS at ρ_e = J_p ρ), plastic strains and heat σ : Δε^p = Δλ τ - qψ Δλ_d p
+    #    per unit mass (Yan et al. Eq. 40, Δλ_d: dilatant part). Non-associated dilatancy
+    #    under high pressure may do negative work -> heat ≥ 0.
+    τ   = max(τ_tr - G * Δλ, zero(T))
+    s   = (τ / τ_tr) * s_tr
+    Δλd = min(Δλ, Δλc)
+    p   = p_of(Δλ)
+    ΔQ  = max(Δλ * τ - qψ * Δλd * p, zero(T)) / T(ctx.ρ)
+    εv  = T(st.eps_v) + qψ * Δλd                             # ≤ εv_max by construction
+    return s, PlasticState{S}(S(εp_of(Δλ)), S(εv), S(T(st.Q) + ΔQ))   # keeps the stored precision
 end

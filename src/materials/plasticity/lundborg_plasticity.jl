@@ -67,18 +67,23 @@ end
 #                                    Preset                                    #
 # ---------------------------------------------------------------------------- #
 """
-    LundborgPlasticity(; Y0, Ym, μi, μd, qψ = 0, εv_max = Inf, Q_melt = Inf, Q0 = 0,
-                         degrade_deviator = false)
+    LundborgPlasticity(; Y0, Ym, μi, μd, qψ = 0, εv_max = log(1.25), p_lim = Inf,
+                         Q_melt = Inf, Q0 = 0, degrade_deviator = false)
 
 Modified Lundborg model of Yan et al. (2026): `LundborgYanStrength` with `DilatantFlow`
 (`qψ = 0`: radial return) and, for finite `Q_melt`, `PlasticHeatSoftening`.
 Basalt (Table 6): `Y0 = 90e6, Ym = 1.5e9, μi = 1.5, μd = 0.8, qψ = 0.256`.
+
+The bulking is capped by default at ε_v = ln 1.25 (dilatant porosity 20 %, modelling
+assumption, Yan et al. give no cap); `εv_max = Inf` restores the unbounded flow of the
+paper, which runs away under sustained shear (see `DilatantFlow`). `p_lim`: pressure at
+which the dilatancy has dropped linearly to zero (Collins 2014), default none.
 """
-function LundborgPlasticity(; Y0, Ym, μi, μd, qψ = 0, εv_max = Inf, Q_melt = Inf, Q0 = 0,
+function LundborgPlasticity(; Y0, Ym, μi, μd, qψ = 0, εv_max = log(1.25), p_lim = Inf, Q_melt = Inf, Q0 = 0,
                             degrade_deviator::Bool = false)
     strength  = LundborgYanStrength(; Y0, Ym, μi, μd, degrade_deviator)
     T         = typeof(strength.Y0)
-    flow      = iszero(qψ) ? RadialReturn() : DilatantFlow(; qψ = T(qψ), εv_max = T(εv_max))
+    flow      = iszero(qψ) ? RadialReturn() : DilatantFlow(; qψ = T(qψ), εv_max = T(εv_max), p_lim = T(p_lim))
     softening = isinf(Q_melt) ? NoSoftening() : PlasticHeatSoftening(; Q_melt = T(Q_melt), Q0 = T(Q0))
     return YieldPlasticity(strength, flow, softening)
 end
