@@ -9,6 +9,8 @@ using KernelAbstractions
 using Adapt
 using Atomix
 using Atomix: @atomic
+using AbstractFFTs: rfft, irfft
+import FFTW                          # CPU backend of AbstractFFTs
 
 using JLD2
 using HDF5
@@ -66,6 +68,7 @@ export apply_boundary_condition!
 
 include("external_forces.jl")
 export AbstractExternalForce, NoExternalForce, ConstantGravity, RadialInvSquareForceField, VectorFieldForce
+export FFTSelfGravity
 export apply_external_forces!
 
 include("contact.jl")

@@ -8,7 +8,8 @@
 # compile time (zero cost: no runtime dispatch, no extra branches or loads).
 #
 # Used by: g2p2g! (solver/g2p2g.jl), initial_p2g! (setup/initial_p2g.jl),
-#          extract_velocities (export/extract_velocities.jl)
+#          extract_velocities (export/extract_velocities.jl),
+#          FFTSelfGravity (selfgravity/self_gravity.jl)
 #
 # Included from grid.jl after dense_grid.jl and sparse_grid.jl.
 # ---------------------------------------------------------------------------- #
@@ -73,6 +74,11 @@ end
 #   node_slot(access, cache, i, j, k) -> (idx, status)
 #   record_miss!(access)                              count a lost write / particle
 #   check_stencil(grid, spline)                       host: sanity checks
+#
+# Kernels that loop over the nodes instead of the particles additionally need
+#
+#   node_range(grid), node_box(grid)                  host: ndrange and node bounds
+#   node_index(access, I) -> (i, j, k)                inverse of node_slot
 #
 # `idx` is a tuple that indexes the state arrays directly (state.mass[idx...]).
 #
@@ -148,6 +154,11 @@ end
     return (l, t), ifelse(t == 0, NODE_INACTIVE, NODE_OK)
 end
 
+# ---- loops over the nodes --------------------------------------------------- #
+# I = CartesianIndex of the state arrays within node_range(grid), i.e. idx = Tuple(I)
+@inline node_index(::DenseAccess, I::CartesianIndex{3})  = Tuple(I)
+@inline node_index(g::SparseAccess, I::CartesianIndex{2}) = node_index(g.map.tile_keys[I[2]], I[1])
+
 # ---- node data -------------------------------------------------------------- #
 @inline node_mass(g, idx)     = g.state.mass[idx...]
 @inline node_momentum(g, idx) = g.state.momentum[idx...]
@@ -198,6 +209,14 @@ end
     return nothing
 end
 
+"""Add the force `f` to a node (not atomic: for loops over the nodes)."""
+@inline function add_force!(g, idx, f)
+    g.state.force.x[idx...] += f[1]
+    g.state.force.y[idx...] += f[2]
+    g.state.force.z[idx...] += f[3]
+    return nothing
+end
+
 """
     scatter_contact!(g, idx, m_grad)
 
@@ -237,6 +256,16 @@ kernels can always call it.
 
 """Write access of the initial P2G of set `s` (no stress, no field choice yet)."""
 initial_write_access(grid::AbstractGrid, s) = write_access(grid, s)
+
+
+# ---- host-side node ranges (of the write state) ----------------------------- #
+node_range(grid::DenseGrid)  = size(grid.state_write.mass)
+node_range(grid::SparseGrid) = (TILE_VOLUME, grid.n_active_write)
+
+"""Lowest and highest node index of the write state (SparseGrid: of its active tiles)."""
+node_box(grid::DenseGrid) = (SVector(1, 1, 1), SVector(size(grid.state_write.mass)))
+node_box(grid::SparseGrid) =
+    _dense_node_box(OpenDomain(), Array(view(grid.map_write.tile_keys, 1:grid.n_active_write)))
 
 
 # ---- host-side checks ------------------------------------------------------- #

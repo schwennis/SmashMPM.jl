@@ -235,13 +235,14 @@ function build_mpm_model(bodies::Tuple, setup::SimulationSetup{G, P, BC, EF, SF,
     foreach(built, tuple_indices(built)) do b, s
         initial_p2g!(grid, s, b.pos, b.vel, b.affine, b.mass, setup.shapefunction)
     end
-    apply_external_forces!(setup.external_force, grid, zero(T))
+    external_force = init_external_force(setup.external_force, grid)
+    apply_external_forces!(external_force, grid, zero(T))
     
     model =  MPMModel(
         particle_sets = particle_sets, 
         grid = grid, 
         boundary_condition = setup.boundary_condition, 
-        external_force = setup.external_force, 
+        external_force = external_force, 
         shapefunction = setup.shapefunction, 
         transfer = setup.transfer,
         contact = setup.contact,

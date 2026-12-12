@@ -37,6 +37,7 @@ const TEST_FILES = [
     "materials",
     "grids",
     "simulation",
+    "self_gravity",
     "contact",
     "fracture_contact",
     "friction_heat",

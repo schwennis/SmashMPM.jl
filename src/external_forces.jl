@@ -4,6 +4,9 @@
 
 abstract type AbstractExternalForce end
 
+"""Called once by `build_mpm_model`, for forces that allocate data of the size of the grid."""
+init_external_force(force::AbstractExternalForce, grid) = force
+
 """Position of the global node (i, j, k)."""
 @inline function node_position(origin::SVector{3, T}, inv_dx::T, i, j, k) where {T}
     dx = one(T) / inv_dx
