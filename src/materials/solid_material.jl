@@ -40,7 +40,8 @@
 #   8. Viscosity       q = viscous_pressure(viscosity, kin, c_n)   (0 in expanded fragments)
 #   9. Energy          heat = [½(τ_n + τ_{n+1}) : D dt - ΔW_el] / ρ0
 #                      e    = e_n + heat - (½(p_n + p_{n+1}) + q)(J - J_n) / ρ0   (trapezoidal, implicit in p)
-#  10. EoS correction  p_{n+1} = degrade_pressure(damage, (p_s + ∂p_s/∂e Δe) / f_p + Δp_{n+1})
+#  10. EoS correction  p_{n+1} = acting_pressure(plasticity, damage, (p_s + ∂p_s/∂e Δe) / f_p + Δp_{n+1})
+#                      (default: degrade_pressure of the damage model; Collins: tensile cap)
 #                      (fractured: no tension, p_{n+1} >= 0)
 #  11. Assembly        σ = s - (p + q) I,   c = √(c_b² + g 4G / (3ρ)),
 #                      c_b = max(c_b(e_n), c_b(e_{n+1})), expanded: c_b >= c_0
@@ -192,10 +193,18 @@ product of the factors, sum of the pressure contributions.
     return (T(fρ_a) * T(fρ_b) * T(fρ_c), T(fp_a) * T(fp_b) * T(fp_c), T(Δp_a) + T(Δp_b) + T(Δp_c))
 end
 
+"""
+    acting_pressure(mat, dm_state, p) -> p_acting
+
+Pressure that acts for the raw bulk pressure `p`: the tensile degradation of the
+damage model, or the tensile cap of the plasticity model if it has one (Collins).
+"""
+@inline acting_pressure(mat::SolidMaterial, dm_state, p) = acting_pressure(mat.plasticity, mat.damage, dm_state, p)
+
 "Bulk pressure of a stored state (EoS pressure with the volumetric coupling), degraded by the damage."
 @inline function bulk_pressure(mat::SolidMaterial{T}, st::SolidMaterialState) where {T}
     _, f_p, Δp = coupling(mat, st.porosity_state, st.plastic_state, st.damage_state, T)
-    return degrade_pressure(mat.damage, st.damage_state, T(pressure(st.eos_state)) / f_p + Δp)
+    return acting_pressure(mat, st.damage_state, T(pressure(st.eos_state)) / f_p + Δp)
 end
 
 # Elastic expansion of the matrix: the EoS sound speed is unreliable there (cold
@@ -259,12 +268,13 @@ end
     s_tr, el_tr, G = elastic_trial(mat.elasticity, st.elastic_state, kin)
 
     # 5. Plastic corrector (on the undegraded deviator). The yield surface sees the
-    #    pressure that ACTS (tension degraded with D_act of t_n, 0 when fractured): a
+    #    pressure that ACTS (tension degraded with D_act of t_n, 0 when fractured, or
+    #    the tensile cap of Collins, see `acting_pressure`): a
     #    partially broken particle under tension would otherwise be evaluated with the full
     #    Tillotson tension and Y_i(p) of Lundborg/Collins would vanish too early. The
     #    pressure range of the dilatancy follows the same pressure. Damage and EoS keep
     #    the undegraded ctx.p.
-    ctx_pl = with_thermo(ctx, ctx.ρ_e, T(degrade_pressure(mat.damage, st.damage_state, ctx.p)),
+    ctx_pl = with_thermo(ctx, ctx.ρ_e, T(acting_pressure(mat, st.damage_state, ctx.p)),
                          ctx.K, ctx.temperature)
     s, pl_st = return_map(mat.plasticity, st.plastic_state, s_tr, G, ctx_pl)
     el_st    = consistent_elastic_state(mat.elasticity, el_tr, s, kin)
@@ -328,11 +338,11 @@ end
     _, _, Δp_np1 = coupling(mat, por_st, pl_st, dm_st, T)
     dpde   = th.dpde_s / th.f_p                                         # ∂p/∂e of the bulk pressure
     Δv     = (det(F) - J_n) / ρ0
-    p_n    = T(degrade_pressure(mat.damage, st.damage_state, p_n_raw))  # pressure that acted at t_n
+    p_n    = T(acting_pressure(mat, st.damage_state, p_n_raw))  # pressure that acted at t_n
     e_pred = st.e + heat - (p_n + q) * Δv
 
     p_raw  = T(pressure(th.eos_0)) / th.f_p + Δp_np1 + dpde * (e_pred - st.e)   # p(ρ_e, e*) linearized in e
-    p_pred = T(degrade_pressure(mat.damage, dm_st, p_raw))
+    p_pred = T(acting_pressure(mat, dm_st, p_raw))
     k      = iszero(p_raw) ? dpde : dpde * (p_pred / p_raw)            # degradation also scales ∂p/∂e
 
     # Safeguard: the denominator approaches 0 only for extreme compression per step
@@ -344,7 +354,7 @@ end
     #     the implicit energy equation was solved with, so e and the stored p stay consistent.
     #     The EoS state keeps the pure EoS pressure; f_p and Δp are reapplied from the states.
     eos_st = correct_eos_energy(mat.eos, th.eos_0, th.ρ_e, e, th.dpde_s, e - st.e)
-    p      = T(degrade_pressure(mat.damage, dm_st, T(pressure(eos_st)) / th.f_p + Δp_np1))
+    p      = T(acting_pressure(mat, dm_st, T(pressure(eos_st)) / th.f_p + Δp_np1))
 
     # 11. Sound speed and assembly of σ. For porous material c_b is the sound speed of
     #     the matrix: an upper bound during compaction (safe for the CFL condition).
@@ -383,6 +393,7 @@ include("viscosity/bulk_viscosity.jl")
 
 include("plasticity/yield_plasticity.jl")
 include("plasticity/j2_plasticity.jl")
+include("plasticity/collins_plasticity.jl")
 include("plasticity/lundborg_plasticity.jl")
 
 include("damage/grady_kipp_damage.jl")

@@ -232,6 +232,16 @@ The tensile pressure is degraded by `degrade_pressure` in both cases.
 """
 @inline damage_degrades_deviator(::AbstractPlasticity) = true
 
+"""
+    acting_pressure(pl, dm, dm_state, p) -> p_acting
+
+Pressure that acts on the particle (yield surface, energy update, stored stress)
+for the raw bulk pressure `p`. Default: `degrade_pressure(dm, dm_state, p)` of the
+damage model. A plasticity model whose yield surface contains its own tensile cap
+(Collins et al. in miluphcuda) replaces it, so the tension is not degraded twice.
+"""
+@inline acting_pressure(::AbstractPlasticity, dm::AbstractDamage, dm_state, p) = degrade_pressure(dm, dm_state, p)
+
 
 # ---------------------------------------------------------------------------- #
 #                                    Damage                                    #

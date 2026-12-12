@@ -156,6 +156,10 @@ material_zoo(T) = (
                                       plasticity = J2Plasticity(σ_y0 = T(2.76e8), H = T(6.8e8))),
     "Fe Murnaghan, GK"    => Iron(T; eos = :murnaghan, damage = :grady_kipp),
     "Basalt GK, q"        => Basalt(T; viscosity = BulkViscosity{T}()),
+    "Basalt Collins, GK+shear, melt" => Basalt(T; damage = :grady_kipp_shear,
+                                      plasticity = CollinsPlasticity(Y0 = T(1e5), Ym = T(1.5e9), μi = T(1.5), μd = T(0.8),
+                                                                     Y0d = T(1e5), tensile_pressure_limit = T(1e6),
+                                                                     e_melt = T(3.4e6))),
     "Nylon J2"            => Nylon(T),
 )
 
