@@ -248,3 +248,6 @@ end
 
 apply_external_forces!(::VectorFieldForce, ::SparseGrid{T, S, M, OpenDomain}, ::Real) where {T, S, M} =
     error("VectorFieldForce needs a bounded grid: use a DenseGrid or a SparseGrid with a BoxDomain.")
+
+
+include("selfgravity/self_gravity.jl")
