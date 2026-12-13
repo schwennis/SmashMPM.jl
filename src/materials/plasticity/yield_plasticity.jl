@@ -64,6 +64,14 @@ scale the deviator again). Default: `true`.
 """
 @inline damage_degrades_deviator(::AbstractStrength) = true
 
+"""
+    acting_pressure(strength, dm, dm_state, p) -> p_acting
+
+Acting pressure (see the plasticity interface). Default: `degrade_pressure` of the
+damage model; `CollinsStrength` replaces it by the negative-pressure cap of miluphcuda.
+"""
+@inline acting_pressure(::AbstractStrength, dm, dm_state, p) = degrade_pressure(dm, dm_state, p)
+
 
 # ---------------------------------------------------------------------------- #
 #                              Thermal softening                               #
@@ -180,6 +188,7 @@ YieldPlasticity(strength::AbstractStrength; flow::AbstractFlowRule = RadialRetur
     YieldPlasticity(strength, flow, softening)
 
 @inline damage_degrades_deviator(pl::YieldPlasticity) = damage_degrades_deviator(pl.strength)
+@inline acting_pressure(pl::YieldPlasticity, dm::AbstractDamage, dm_state, p) = acting_pressure(pl.strength, dm, dm_state, p)
 
 """
     PlasticState(eps_p, eps_v = 0, Q = 0)

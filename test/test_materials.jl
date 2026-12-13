@@ -431,6 +431,45 @@ end
     # Basalt preset (miluphcuda example config), both precisions
     @test Basalt(Float32; plasticity = :collins).plasticity.strength isa CollinsStrength{Float32}
     @test_throws ErrorException Basalt(Float64; plasticity = :mohr_coulomb)
+
+    # Negative-pressure cap: independent transcription of the block after y = min(y, y_i)
+    # in miluphcuda src/plasticity.cu (p_t = max(cohesion_damaged, tensile_pressure_limit))
+    function miluph_p(p, damage, p_t)
+        p < -p_t || return p
+        return (1 - damage) * p > -p_t ? -p_t : (1 - damage) * p
+    end
+    dmg = GradyKippDamage{Float64}(E = 53.1e9, m = 8.5, k = 3.0e39)
+    gk(D) = S.GradyKippState(D, Int32(1), Int32(0))
+    worst = 0.0
+    for p_lim in (0.0, 1e6), D in (0.0, 0.3, 0.9), p in (-1e9, -3e6, -1.5e5, -1e3, 0.0, 1e8)
+        plc = CollinsPlasticity(; Y0, Ym, μi, μd, Y0d, tensile_pressure_limit = p_lim)
+        p_t = max(Y0d, p_lim)
+        worst = max(worst, abs(S.acting_pressure(plc, dmg, gk(D), p) - miluph_p(p, D, p_t)) / 1e6)
+    end
+    @test worst < 1e-12
+    # replaces (does not add to) the Grady-Kipp degradation: with Y0d = 0 and no limit it IS
+    # the (1 - D) p of the damage model, fractured particles carry no tension
+    pl0 = CollinsPlasticity(; Y0, Ym, μi, μd)
+    for D in (0.0, 0.5, 0.995, 1.0), p in (-1e8, 1e8)
+        @test S.acting_pressure(pl0, dmg, gk(D), p) == S.degrade_pressure(dmg, gk(D), p)
+    end
+    # fractured (D_act ≥ D_frac) counts as D = 1: the residual tension -p_t remains
+    @test S.acting_pressure(pl, dmg, gk(0.995), -1e9) == -Y0d
+    @test S.acting_pressure(pl, NoDamage(), S.NullState(), -1e9) == -1e9       # no damage: no cap
+    # other strengths keep the degradation of the damage model
+    @test S.acting_pressure(LundborgPlasticity(; Y0, Ym, μi, μd), dmg, gk(0.5), -4.0) == -2.0
+    @test S.acting_pressure(NullPlasticity(), dmg, gk(0.5), -4.0) == -2.0
+    # the yield surface does not see the difference to the raw pressure (Y_d = 0, Y_i = Y0)
+    @test all(D -> Yc(-1e9, D, 1.0)[1] == Yc(S.acting_pressure(pl, dmg, gk(D), -1e9), D, 1.0)[1], (0.3, 0.9))
+
+    # constructors: precision from Y0, Ym, μi; invalid parameters fail early
+    p32 = CollinsPlasticity(; Y0 = 1f5, Ym = 1.5f9, μi = 1.5f0, μd = 0.8, e_melt = 3.4e6)
+    @test p32.strength isa CollinsStrength{Float32} && p32.softening isa EnergySoftening{Float32}
+    @test CollinsPlasticity(; Y0, Ym, μi).softening isa NoSoftening
+    @test_throws ArgumentError CollinsStrength(; Y0 = 2Ym, Ym, μi)
+    @test_throws ArgumentError CollinsStrength(; Y0, Ym, μi = -1.0)
+    @test_throws ArgumentError CollinsStrength(; Y0, Ym, μi, Y0d = -1.0)
+    @test_throws ArgumentError CollinsStrength(; Y0, Ym, μi, tensile_pressure_limit = -1e6)
 end
 
 
@@ -1060,4 +1099,38 @@ end
     σ, st1 = material_model(mat, st, F, C, V0, mat.ρ * V0, dt, dx)
     @test S.pressure(st1.eos_state) < -90e6                   # raw tension of the EoS
     @test σ[1, 2] ≈ S.shear_modulus(mat.elasticity) * 1e3 * dt rtol = 0.05   # elastic, not cut to 0
+end
+
+@testset "Collins: negative-pressure cap inside material_model (miluphcuda)" begin
+    # Fully damaged basalt (Grady-Kipp, D = 1) stretched far into tension. With the cap of
+    # miluphcuda the rubble holds the residual isotropic tension p_t = max(Y0d,
+    # tensile_pressure_limit) and no shear (Y_d = 0 at p ≤ -Y0d); with p_t = 0 nothing is
+    # left (identical to the Grady-Kipp degradation).
+    V0  = 1e-6
+    dm  = GradyKippDamage{Float64}(E = 53.1e9, m = 8.5, k = 3.0e39)
+    Cst(t) = 1e4 * I3 + 1e3 * @SMatrix([0.0 1.0 0.0; 1.0 0.0 0.0; 0.0 0.0 0.0])
+    for (Y0d, p_lim) in ((0.0, 0.0), (2e6, 0.0), (1e5, 5e6))
+        pl  = CollinsPlasticity(; Y0 = 1e5, Ym = 1.5e9, μi = 1.5, μd = 0.8, Y0d, tensile_pressure_limit = p_lim)
+        mat = Basalt(Float64; damage = dm, plasticity = pl)
+        st, F, work, σ = drive(mat, with_damage(initial_material_state(mat), 1.0), Cst, 1e-6, 50; V0)
+        p_t = max(Y0d, p_lim)
+        @test -tr(σ) / 3 ≈ -p_t atol = 1e-6 * 1e9                      # residual tension, not more
+        @test von_mises(σ) < 1e-6 * 1e9                                 # no shear in rubble under tension
+        @test S.pressure(st.eos_state) < -10p_t - 1e7                   # the raw EoS tension is much larger
+        @test S.bulk_pressure(mat, st) ≈ -p_t atol = 1e-6               # stored state = acting pressure
+        @test isfinite(st.e)
+    end
+
+    # partially damaged (D = 0.5, not fractured): tension released by (1 - D), floor -p_t
+    pl  = CollinsPlasticity(; Y0 = 1e5, Ym = 1.5e9, μi = 1.5, μd = 0.8, tensile_pressure_limit = 5e6)
+    mat = Basalt(Float64; damage = dm, plasticity = pl)
+    st0 = with_damage(initial_material_state(mat), 0.5)
+    p_acts = map((1.0001, 1.0003, 1.002, 1.02)) do J                    # p_raw ≈ -2.7, -8, -53, -500 MPa
+        σ, st1 = material_model(mat, st0, cbrt(J) * I3, zero(M3), V0, mat.ρ * V0, 0.0, 1e-3)
+        p_raw  = S.pressure(st1.eos_state)
+        p_exp  = p_raw >= -5e6 ? p_raw : min(0.5 * p_raw, -5e6)
+        @test -tr(σ) / 3 ≈ p_exp rtol = 1e-12
+        p_raw >= -5e6 ? :held : (0.5 * p_raw > -5e6 ? :floor : :released)
+    end
+    @test p_acts == (:held, :floor, :released, :released)               # all branches of the cap
 end
