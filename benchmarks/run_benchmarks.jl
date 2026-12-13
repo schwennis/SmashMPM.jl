@@ -17,7 +17,7 @@
 # should not have happened, uncolored = allocations are not checked.
 # (Colors need a terminal or `--color=yes`.)
 using Pkg
-Pkg.activate(normpath(joinpath(@__DIR__, "..")))
+Pkg.activate(@__DIR__)
 
 using BenchmarkTools
 using KernelAbstractions

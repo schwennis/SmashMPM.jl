@@ -16,8 +16,7 @@
 # samples), so a failure names the broken property instead of producing
 # hundreds of red lines.
 # ---------------------------------------------------------------------------- #
-include("../src/SmashMPM.jl")
-using .SmashMPM
+using SmashMPM
 
 using Test
 using JET

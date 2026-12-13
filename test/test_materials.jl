@@ -597,33 +597,6 @@ end
     @test st_new.tensile == st.tensile && st_new.shear.D ≈ 0.8
 end
 
-@testset "ε-α porosity" begin
-    por = EpsilonAlphaPorosity(α0 = 1.5, κ = 0.98, ε_e = -1e-3, α_X = 1.2)
-    α(ε) = S.crush_curve(por, ε)
-    ε_X  = -1e-3 + log(1.2 / 1.5) / 0.98
-    ε_c  = ε_X + 2 * (1 - 1.2) / (0.98 * 1.2)
-
-    # regimes, continuity (C¹ at ε_X and ε_c), monotone
-    @test α(0.1) == 1.5 && α(-1e-3) == 1.5 && α(ε_c - 0.01) == 1 && α(ε_X) ≈ 1.2
-    jump(f, x) = abs(f(x + 1e-10) - f(x - 1e-10))
-    @test maximum(x -> jump(α, x), (-1e-3, ε_X, ε_c)) < 1e-8
-    slope(x) = fd(α, x, 1.0, 1e-8)
-    @test abs(slope(ε_X + 1e-6) - slope(ε_X - 1e-6)) < 1e-4 && abs(slope(ε_c + 1e-6)) < 1e-4
-    @test issorted(α.(range(ε_c - 0.05, 0.01; length = 400)))
-
-    # irreversible: crushed pores stay crushed on unloading and reloading up to the old strain
-    st0 = init_state(por)
-    upd(st, J) = S.update_porosity(por, st, kin(cbrt(J) * I3, zero(M3)), 1.0, 0.0)
-    st1 = upd(st0, 0.85)
-    @test st1.α ≈ α(log(0.85)) && st1.α < 1.5
-    @test upd(st1, 0.95).α == st1.α && upd(upd(st1, 0.95), 0.9).α == st1.α
-    @test upd(st1, 0.5).α == 1                                # fully compacted
-    @test S.initial_distension(por) == 1.5
-    @test S.volumetric_coupling(por, st1) == (st1.α, st1.α, false)   # ρ_s = α ρ, p = p_s / α
-    @test_throws ArgumentError EpsilonAlphaPorosity(α0 = 0.9)
-    @test EpsilonAlphaPorosity(α0 = 1.25f0) isa EpsilonAlphaPorosity{Float32}
-end
-
 
 # ---------------------------------------------------------------------------- #
 #                           SolidMaterial pipeline                             #

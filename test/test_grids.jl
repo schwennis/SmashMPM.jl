@@ -5,7 +5,7 @@
 # grid operation (boundary condition, external forces, kick, reset) is applied
 # to a DenseGrid and to an identically filled SparseGrid(BoxDomain); the results
 # must agree node by node AND match the analytic expectation.
-using .SmashMPM: tile_key, tile_coords, tile_coord, local_index, node_index, find_node,
+using SmashMPM: tile_key, tile_coords, tile_coord, local_index, node_index, find_node,
                 insert_tile!, find_tile, tile_count, missed_count
 
 @testset "Tile keys" begin
