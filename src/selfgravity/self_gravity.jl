@@ -143,9 +143,12 @@ function add_self_gravity!(force::FFTSelfGravity, fields)
     return nothing
 end
 
-apply_external_forces!(force::FFTSelfGravity, grid::Union{DenseGrid, SparseGrid}, dt::Real) =
-    add_self_gravity!(force, (grid,))
 
-# Contact: all bodies attract each other, so one solve with the total mass of all fields
+# Since apply_external_forces!(force::AbstractExternalForce, grid::MultiFieldGrid, dt::Real) is 
+# as specific as apply_external_forces!(force::FFTSelfGravity, grid::AbstractGrid, dt::Real)
+# apply_external_forces!(force::FFTSelfGravity, grid, dt) cant be used (MethodError)
+apply_external_forces!(force::FFTSelfGravity, grid, dt::Real) =
+    add_self_gravity!(force, gravity_fields(grid))
+
 apply_external_forces!(force::FFTSelfGravity, grid::MultiFieldGrid, dt::Real) =
     add_self_gravity!(force, grid.fields)

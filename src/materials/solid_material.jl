@@ -6,7 +6,7 @@
 #
 #   slot          abstract type                   examples
 #   eos           AbstractEquationOfState         TillotsonEOS, MurnaghanEOS
-#   porosity      AbstractPorosity                NoPorosity, EpsilonAlphaPorosity
+#   porosity      AbstractPorosity                NoPorosity
 #   elasticity    AbstractElasticity              HypoElasticity, HyperElasticity
 #   plasticity    AbstractPlasticity              NullPlasticity, YieldPlasticity
 #                                                 (J2Plasticity, CollinsPlasticity, LundborgPlasticity)

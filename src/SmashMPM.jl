@@ -34,7 +34,7 @@ export TillotsonEOS, TillotsonState                                 # Tillotson 
 export HypoElasticity, HyperElasticity     # Hypoelastic strength model
 export HypoElasticState, HyperElasticState    # Hyperelastic strength model
 export BulkViscosity, NoViscosity
-export NoPorosity, EpsilonAlphaPorosity, DistensionState            # porosity
+export NoPorosity            # porosity
 export NullPlasticity, YieldPlasticity, PlasticState                # plasticity framework
 export AbstractStrength, VonMisesStrength, CollinsStrength, LundborgYanStrength
 export RadialReturn, DilatantFlow, NoSoftening, PlasticHeatSoftening, EnergySoftening
