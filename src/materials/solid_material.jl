@@ -384,6 +384,7 @@ end
 # ---------------------------------------------------------------------------- #
 include("eos/murnaghan_eos.jl")
 include("eos/tillotson_eos.jl")
+include("eos/polytropic_eos.jl")
 
 
 include("elasticity/hyperelasticity.jl")

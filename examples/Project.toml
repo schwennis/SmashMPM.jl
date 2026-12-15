@@ -10,5 +10,9 @@ Printf = "de0858da-6303-5e67-8744-51eddeeeb8d7"
 SmashMPM = "1b519d5b-d883-4d21-be19-97b13772fea0"
 StaticArrays = "90137ffa-7385-5640-81b9-e52037218182"
 
-[sources]
-SmashMPM = {path = ".."}
+[extras]
+CUDA_Compiler_jll = "d1e2174e-dfdc-576e-b43e-73b79eb1aca8"
+CUDA_Runtime_jll = "76a88914-d11a-5bdc-97e0-2f5a05c973a2"
+
+[sources.SmashMPM]
+path = ".."

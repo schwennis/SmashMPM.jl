@@ -1,13 +1,13 @@
 # ---------------------------------------------------------------------------- #
 #                                Polytropic EoS                                #
 # ---------------------------------------------------------------------------- #
-@kwdef struct PolytropicEoS{T} <: AbstractEoS
+@kwdef struct PolytropicEoS{T} <: AbstractEquationOfState
     K::T
     γ::T
     ρ0::T
 end
 
-struct PolytropicState{T}
+struct PolytropicState{T} <: AbstractEoSState
     p::T
 end
 
@@ -20,7 +20,7 @@ reference_soundspeed(eos::PolytropicEoS) = sqrt(eos.γ * eos.K * eos.ρ0^(eos.γ
 # ---------------------------------------------------------------------------- #
 #                          Update EoS internal energy                          #
 # ---------------------------------------------------------------------------- #
-@inline correct_eos_energy(::PolytropcEoS, st::PolytropicState, ρ, e_new, dpde, Δe) = st
+@inline correct_eos_energy(::PolytropicEoS, st::PolytropicState, ρ, e_new, dpde, Δe) = st
 
 @inline function update_eos(eos::PolytropicEoS{T}, ::PolytropicState{T}, ρ::T, e::T) where {T}
     p = eos.K * ρ^eos.γ
