@@ -57,12 +57,10 @@ function Iron(
     # ---------------------------------------------------------------------------- #
     damage_inst = if damage isa AbstractDamage
         damage
-    elseif damage === :grady_kipp
-        GradyKippDamage{T}(        # flaws are distributed per body (Benz & Asphaug)
-            E = T(211.0e9),
-            m = 9.0,
-            k = 1.0e31,               # σ_t = 350 MPa at V_ref = 1 cm^3
-        )
+    elseif damage === :grady_kipp95       # all flaws explicit (Benz & Asphaug 1995)
+        GradyKipp95Damage{T}(E = T(211.0e9), m = 9.0, k = 1.0e31)   # σ_t = 350 MPa at V_ref = 1 cm^3
+    elseif damage === :grady_kipp94       # one explicit flaw per particle (Benz & Asphaug 1994)
+        GradyKipp94Damage{T}(E = T(211.0e9), m = 9.0, k = 1.0e31)
     elseif damage === :no_damage
         NoDamage()
     else

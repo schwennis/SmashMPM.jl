@@ -22,7 +22,7 @@ end
     CombinedDamage(tensile, shear)
 
 Two damage mechanisms in parallel, e.g.
-`CombinedDamage(GradyKippDamage{T}(...), ShearDamage())`. The total damage is the
+`CombinedDamage(GradyKipp95Damage{T}(...), ShearDamage())`. The total damage is the
 sum of both, capped at 1.
 """
 CombinedDamage(; tensile, shear) = CombinedDamage(tensile, shear)

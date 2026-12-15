@@ -22,7 +22,7 @@ kin(m, p) = sum(0.5 * dot(pb, pb) / mb for (mb, pb) in zip(m, p) if mb > 0)
 # soft, strong material with Grady-Kipp damage (k tiny: no new damage)
 soft_breakable() = SolidMaterial(; eos = MurnaghanEOS{Float64}(ρ0 = 1000.0, K0 = 1e7, n = 4.0, η_limit = 0.9),
                                  elasticity = HypoElasticity{Float64}(5e6),
-                                 damage = GradyKippDamage{Float64}(E = 1.3e7, m = 9.0, k = 1e-10), ρ = 1000.0)
+                                 damage = GradyKipp95Damage{Float64}(E = 1.3e7, m = 9.0, k = 1e-10), ρ = 1000.0)
 
 """
 Bar of two welded halves (one contact group) pulled apart with ±v; the particles
@@ -42,7 +42,7 @@ function cracked_bar(contact; grid_type = DenseGrid, v = 5.0, w = 0.006, dx = 0.
             s, d = st[i], st[i].damage_state
             st[i] = S.SolidMaterialState(c = s.c, e = s.e, eos_state = s.eos_state, elastic_state = s.elastic_state,
                                          plastic_state = s.plastic_state,
-                                         damage_state = S.GradyKippState(1.0, d.first_flaw, d.n_flaws))
+                                         damage_state = S.GradyKipp95State(1.0, d.first_flaw, d.n_flaws))
         end
     end
     return model

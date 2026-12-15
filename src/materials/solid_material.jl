@@ -10,8 +10,8 @@
 #   elasticity    AbstractElasticity              HypoElasticity, HyperElasticity
 #   plasticity    AbstractPlasticity              NullPlasticity, YieldPlasticity
 #                                                 (J2Plasticity, CollinsPlasticity, LundborgPlasticity)
-#   damage        AbstractDamage                  NoDamage, GradyKippDamage, YanGradyKippDamage,
-#                                                 ShearDamage, CombinedDamage
+#   damage        AbstractDamage                  NoDamage, GradyKipp94Damage, GradyKipp95Damage,
+#                                                 YanGradyKippDamage, ShearDamage, CombinedDamage
 #   viscosity     AbstractArtificialViscosity     NoViscosity, BulkViscosity
 #
 # Coupling ("hub" instead of pairwise interfaces):
@@ -24,7 +24,7 @@
 #
 # One step t_n -> t_{n+1} (material_model):
 #   1. Kinematics      F_r = regularize_deformation(damage, F) (fractured: J^{1/3} I), J, J_n, ρ
-#   2. Porosity        α = update_porosity(porosity, …)                  (ε-α: α(ln J))
+#   2. Porosity        α = update_porosity(porosity, …)
 #   3. Thermodynamics  (f_ρ, f_p, Δp) = coupling(porosity_{n+1}, plasticity_n, damage_n)
 #                      p_s, c_b, ∂p_s/∂e = EoS(f_ρ ρ, e_n),   p = p_s / f_p + Δp
 #                      -> ctx = ConstitutiveContext(kin, J, J_n, ρ0, ρ, ρ_e, α, e_n, p, K, θ, c_n, D_n, εp_n)
@@ -396,7 +396,9 @@ include("plasticity/j2_plasticity.jl")
 include("plasticity/collins_plasticity.jl")
 include("plasticity/lundborg_plasticity.jl")
 
-include("damage/grady_kipp_damage.jl")
+include("damage/tensile_damage_helpers.jl")
+include("damage/grady_kipp94_damage.jl")
+include("damage/grady_kipp95_damage.jl")
 include("damage/yan_grady_kipp_damage.jl")
 include("damage/shear_damage.jl")
 include("damage/combined_damage.jl")

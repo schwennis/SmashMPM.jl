@@ -438,8 +438,8 @@ end
         p < -p_t || return p
         return (1 - damage) * p > -p_t ? -p_t : (1 - damage) * p
     end
-    dmg = GradyKippDamage{Float64}(E = 53.1e9, m = 8.5, k = 3.0e39)
-    gk(D) = S.GradyKippState(D, Int32(1), Int32(0))
+    dmg = GradyKipp95Damage{Float64}(E = 53.1e9, m = 8.5, k = 3.0e39)
+    gk(D) = S.GradyKipp95State(D, Int32(1), Int32(0))
     worst = 0.0
     for p_lim in (0.0, 1e6), D in (0.0, 0.3, 0.9), p in (-1e9, -3e6, -1.5e5, -1e3, 0.0, 1e8)
         plc = CollinsPlasticity(; Y0, Ym, μi, μd, Y0d, tensile_pressure_limit = p_lim)
@@ -510,14 +510,14 @@ end
 # ---------------------------------------------------------------------------- #
 #                         Damage and artificial viscosity                      #
 # ---------------------------------------------------------------------------- #
-@testset "Grady-Kipp damage" begin
-    dm  = GradyKippDamage{Float64}(E = 53.1e9, m = 8.5, k = 3.0e39)   # basalt
+@testset "Grady-Kipp damage (Benz & Asphaug 1995)" begin
+    dm  = GradyKipp95Damage{Float64}(E = 53.1e9, m = 8.5, k = 3.0e39)   # basalt
     V   = 4 / 3 * π * 0.03^3
     n_p = 1000
     k(dt) = kin(I3, zero(M3); V0 = V / n_p, m = 2700.0 * V / n_p, dt = dt)
     c = 5000.0
 
-    # Explicit Weibull flaws (Benz & Asphaug 1995): flaw j has ε_j = (j / kV)^(1/m) and
+    # Explicit Weibull flaws: flaw j has ε_j = (j / kV)^(1/m) and
     # belongs to a random particle, until every particle has at least one flaw
     dm_b, states = S.init_states(dm, Xoshiro(1), n_p, V)
     flaws  = Float64.(dm_b.flaws)
@@ -535,8 +535,8 @@ end
     @test_throws ErrorException init_state(dm, Xoshiro(1), n_p, V)                   # no per-particle sampling
 
     # Growth law with three known flaws
-    dmf = GradyKippDamage{Float64}(E = 53.1e9, m = 8.5, k = 3.0e39, flaws = Float32[1e-4, 2e-4, 4e-4])
-    st  = S.GradyKippState(0.0, Int32(1), Int32(3))
+    dmf = GradyKipp95Damage{Float64}(E = 53.1e9, m = 8.5, k = 3.0e39, flaws = Float32[1e-4, 2e-4, 4e-4])
+    st  = S.GradyKipp95State(0.0, Int32(1), Int32(3))
     upd(st, p, dt) = S.update_damage(dmf, st, zero(M3), 0.0, (p = p, kin = k(dt), c = c))
     @test upd(st, 1e9, 1e-7) == st                                  # compression: no growth
     @test upd(st, -0.9e-4 * dmf.E, 1e-7) == st                      # below the weakest flaw
@@ -554,22 +554,22 @@ end
     # crack strain from the UNDAMAGED stress ε = σ_max / E: a half damaged particle whose
     # undegraded deviator is just below the weakest flaw does not grow. (Before:
     # σ / ((1 - D) E) doubled ε when the yield surface contains D, Lundborg/Collins.)
-    st_h  = S.GradyKippState(0.5, Int32(1), Int32(3))
+    st_h  = S.GradyKipp95State(0.5, Int32(1), Int32(3))
     s_dev = 0.9e-4 * dmf.E * M3(1, 0, 0, 0, -0.5, 0, 0, 0, -0.5)    # σ_max = 0.9e-4 E
     @test S.update_damage(dmf, st_h, s_dev, 0.0, (p = 0.0, kin = k(1e-7), c = c)) == st_h
     @test S.update_damage(dmf, st_h, 1.2 * s_dev, 0.0, (p = 0.0, kin = k(1e-7), c = c)).D > 0.5
 
     # delayed response: the strength sees the acting damage D_act, export / contact see D
-    st_lag = S.GradyKippState(0.9, 0.3, Int32(1), Int32(3))
+    st_lag = S.GradyKipp95State(0.9, 0.3, Int32(1), Int32(3))
     @test S.damage_variable(st_lag) == 0.9 && S.strength_damage(st_lag) == 0.3
     @test S.strength_damage(S.ShearDamageState(0.4)) == 0.4 && S.strength_damage(S.NullState()) == 0
 
-    st_d = S.GradyKippState(0.25, Int32(1), Int32(3))
+    st_d = S.GradyKipp95State(0.25, Int32(1), Int32(3))
     @test S.degradation(dm, st_d) == 0.75
     @test S.degrade_pressure(dm, st_d, -4.0) == -3.0 && S.degrade_pressure(dm, st_d, 4.0) == 4.0
 
     # fractured (D_act ≥ D_frac): no tension at all, compression still transmitted
-    st_f = S.GradyKippState(0.995, Int32(1), Int32(3))
+    st_f = S.GradyKipp95State(0.995, Int32(1), Int32(3))
     @test S.degrade_pressure(dm, st_f, -4.0) == 0 && S.degrade_pressure(dm, st_f, 4.0) == 4.0
     dmy = YanGradyKippDamage{Float64}(E = 53.1e9, m = 8.5, k = 3.0e39)
     @test S.degrade_pressure(dmy, S.YanGradyKippState(0.25, 0.25, 1e-4, 1.0, 10.0), -4.0) == -3.0
@@ -582,6 +582,114 @@ end
         A = M3(randn(rng, 3, 3)); A = A + A'
         abs(S.max_principal_stress(A) - maximum(eigvals(Symmetric(Matrix(A))))) / norm(A)
     end < 1e-10
+end
+
+@testset "Grady-Kipp damage (Benz & Asphaug 1994)" begin
+    dm  = GradyKipp94Damage{Float64}(E = 53.1e9, m = 8.5, k = 3.0e39)   # basalt, stretch = 10
+    m   = dm.m
+    V   = 4 / 3 * π * 0.03^3
+    n_p = 1000
+    k(dt) = kin(I3, zero(M3); V0 = V / n_p, m = 2700.0 * V / n_p, dt = dt)
+    c   = 5000.0
+    C_A = 8π / ((m + 1) * (m + 2) * (m + 3))                 # A = C_A k  (α = c_g^3 A, Eq. 20)
+
+    # Explicit flaws, Eq. (23), (24), (26), (27): ε_i = ε_min p_i^(1/m_o), p_i ∈ 1..N,
+    # stretched to ε_max / ε_min = 10, i.e. m_o = ln N / ln 10 = 3 < m
+    dm_b, states = S.init_states(dm, Xoshiro(1), n_p, V)
+    ε_min = (dm.k * V)^(-1 / m)
+    m_o   = log(n_p) / log(10)
+    ε     = [Float64(st.ε_th) for st in states]
+    p     = (ε ./ ε_min) .^ m_o
+    @test all(st -> st.D == 0 && st.D_act == 0, states)
+    @test dm_b.ε_max ≈ 10ε_min rtol = 1e-12                                     # stretch
+    @test maximum(abs.(p .- round.(p))) < 1e-6                                 # p_i integer
+    @test all(q -> 1 - 1e-9 <= q <= n_p + 1e-6, p)                             # p_i ∈ 1..N
+    @test abs(sum(p) / n_p - (n_p + 1) / 2) < 0.1n_p                           # uniform p_i
+    @test S.init_states(dm, Xoshiro(1), n_p, V)[2] == states                    # reproducible
+    @test_throws ErrorException init_state(dm, Xoshiro(1), n_p, V)              # ε_max belongs to the body
+
+    # Implicit flaws, Eq. (28)-(31): explicit + implicit = Weibull at the threshold of
+    # every particle, k_i ε_i^m V + (ε_i / ε_min)^m_o = k V ε_i^m, and k_i >= 0
+    k_i = [exp(Float64(st.logA)) / C_A for st in states]
+    @test all(>=(0), k_i)
+    @test maximum(eachindex(states)) do i
+        abs(k_i[i] * ε[i]^m * V + p[i] - dm.k * V * ε[i]^m) / (dm.k * V * ε[i]^m)
+    end < 1e-9
+    # Eq. (32): the weakest region has no implicit flaws below its threshold
+    @test all(i -> round(Int, p[i]) != 1 || states[i].logA == -Inf, eachindex(states))
+    # Eq. (33): at ε_max all N explicit flaws are removed
+    k_N = dm.k * (1 - 10.0^(m_o - m))
+    @test k_N * (10ε_min)^m * V ≈ dm.k * V * (10ε_min)^m - n_p rtol = 1e-9
+
+    # no stretch (stretch = 1, or the natural spread N^(1/m) is already wider): m_o = m,
+    # k_o = k, no implicit flaws at all below ε_max (BA94: "k_GK = 0 for N = N'")
+    for dm1 in (GradyKipp94Damage{Float64}(E = 53.1e9, m = 8.5, k = 3.0e39, stretch = 1),
+                GradyKipp94Damage{Float64}(E = 53.1e9, m = 8.5, k = 3.0e39, stretch = 1.5))
+        dm1_b, st1s = S.init_states(dm1, Xoshiro(2), n_p, V)
+        @test all(st -> st.logA == -Inf, st1s)
+        @test dm1_b.ε_max ≈ ε_min * n_p^(1 / m) rtol = 1e-12
+    end
+    @test_throws ArgumentError GradyKipp94Damage{Float64}(E = 1.0, m = 9, k = 1.0, stretch = 0.5)
+
+    # the model stays isbits (no flaw array on the device)
+    @test isbits(dm_b) && isbits(states[1])
+
+    # flawless state: never activated
+    @test S.update_damage(dm, init_state(dm), zero(M3), 0.0, (p = -1e-2 * dm.E, kin = k(1.0), c = c)).D == 0
+
+    # Growth law, Eq. (34), only the explicit flaw (ln A_i = -Inf): dD^⅓/dt = c_g / R_s
+    st = S.GradyKipp94State(0.0, 1e-4, -Inf)
+    upd(dm, st, p, dt) = S.update_damage(dm, st, zero(M3), 0.0, (p = p, kin = k(dt), c = c))
+    R_s = dm.rs_factor * k(1.0).dx
+    c_g = dm.cg_factor * c
+    @test upd(dm, st, 1e9, 1e-7) == st                                  # compression
+    @test upd(dm, st, -0.9e-4 * dm.E, 1e-7) == st                       # below the threshold
+    @test cbrt(upd(dm, st, -2.5e-4 * dm.E, 1e-9).D) ≈ 1e-9 * c_g / R_s
+    st_1 = upd(dm, st, -2.5e-4 * dm.E, 1.0)
+    @test st_1.D == 1                                                   # one crack destroys (no n_act / n_f cap)
+    @test upd(dm, st_1, -2.5e-4 * dm.E, 1.0).D == 1                     # D <= 1
+    st_h = S.GradyKipp94State(0.5, 1e-4, -Inf)
+    @test upd(dm, st_h, -0.5e-4 * dm.E, 1.0) == st_h                    # never heals
+
+    # explicit + implicit flaws against Eq. (34) written out with α_i of Eq. (20)
+    k_loc = 1e36
+    st_i  = S.GradyKipp94State(0.0, 1e-4, log(C_A * k_loc))
+    ε_t   = 1e-3
+    α     = 8π * c_g^3 * k_loc / ((m + 1) * (m + 2) * (m + 3))
+    rate  = cbrt((c_g / R_s)^3 + ((m + 3) / 3 * cbrt(α) * ε_t^(m / 3))^3)
+    @test (m + 3) / 3 * cbrt(α) * ε_t^(m / 3) > 0.5c_g / R_s              # both terms matter here
+    @test cbrt(upd(dm, st_i, -ε_t * dm.E, 1e-9).D) ≈ 1e-9 * rate rtol = 1e-10    # dm: ε_max = Inf
+
+    # beyond ε_max the original k is used (no explicit flaws left to subtract)
+    dm_e  = GradyKipp94Damage{Float64}(E = 53.1e9, m = 8.5, k = 3.0e39, ε_max = 5e-4)
+    st_e  = S.GradyKipp94State(0.0, 1e-4, -Inf)
+    α_k   = 8π * c_g^3 * dm.k / ((m + 1) * (m + 2) * (m + 3))
+    rate_k = cbrt((c_g / R_s)^3 + ((m + 3) / 3 * cbrt(α_k) * ε_t^(m / 3))^3)
+    @test cbrt(upd(dm_e, st_e, -ε_t * dm.E, 1e-12).D) ≈ 1e-12 * rate_k rtol = 1e-10
+    @test cbrt(upd(dm_e, st_e, -4e-4 * dm.E, 1e-9).D) ≈ 1e-9 * c_g / R_s   # below ε_max: k_i (= 0)
+
+    # Float32 (GPU): k = 3e39 > floatmax(Float32), the log form keeps it finite
+    dm32 = GradyKipp94Damage{Float32}(E = 53.1e9, m = 8.5, k = 3.0e39, ε_max = 5e-4)
+    k32  = S.Kinematics(SMatrix{3,3,Float32,9}(I3), zero(SMatrix{3,3,Float32,9}), 1f-6, 1f-3, 1f-12, 1f-3)
+    D32  = S.update_damage(dm32, S.GradyKipp94State(0f0, 1f-4, -Inf32), zero(SMatrix{3,3,Float32,9}), 0f0,
+                           (p = Float32(-ε_t * dm.E), kin = k32, c = Float32(c))).D
+    @test D32 isa Float32 && isfinite(D32)
+    @test cbrt(D32) ≈ 1e-12 * rate_k rtol = 1e-4
+
+    # stress degradation, Eq. (14), and fractured particles: same as the 1995 variant
+    st_d = S.GradyKipp94State(0.25, 1e-4, -Inf)
+    @test S.degradation(dm, st_d) == 0.75
+    @test S.degrade_pressure(dm, st_d, -4.0) == -3.0 && S.degrade_pressure(dm, st_d, 4.0) == 4.0
+    st_f = S.GradyKipp94State(0.995, 1e-4, -Inf)
+    @test S.is_fractured(dm, st_f) && S.degrade_pressure(dm, st_f, -4.0) == 0
+    st_lag = S.GradyKipp94State(0.9, 0.3, 1e-4, -Inf)
+    @test S.damage_variable(st_lag) == 0.9 && S.strength_damage(st_lag) == 0.3
+
+    # presets
+    @test Basalt(Float32; damage = :grady_kipp94).damage isa GradyKipp94Damage{Float32}
+    @test Basalt(Float64; damage = :grady_kipp94_shear).damage.tensile isa GradyKipp94Damage{Float64}
+    @test Iron(Float64; damage = :grady_kipp94).damage isa GradyKipp94Damage{Float64}
+    @test Aluminum(Float64; damage = :grady_kipp94).damage isa GradyKipp94Damage{Float64}
 end
 
 @testset "Bulk viscosity" begin
@@ -610,7 +718,7 @@ end
 end
 
 @testset "Combined damage" begin
-    gk = GradyKippDamage{Float64}(E = 53.1e9, m = 8.5, k = 3.0e39)
+    gk = GradyKipp95Damage{Float64}(E = 53.1e9, m = 8.5, k = 3.0e39)
     dm = CombinedDamage(gk, ShearDamage())
 
     # body initialization of the tensile part (flaws) works through the combination
@@ -619,7 +727,7 @@ end
     @test all(st -> st.tensile.n_flaws >= 1 && st.shear.D == 0, states)
     @test typeof(states[1]) === typeof(init_state(dm))
 
-    gks(D) = S.GradyKippState(D, Int32(1), Int32(0))
+    gks(D) = S.GradyKipp95State(D, Int32(1), Int32(0))
     st = CombinedDamageState(gks(0.4), S.ShearDamageState(0.3))
     @test S.damage_variable(st) ≈ 0.7                                            # total damage
     @test S.damage_variable(CombinedDamageState(gks(0.8), S.ShearDamageState(0.5))) == 1
@@ -628,7 +736,7 @@ end
     @test S.is_fractured(dm, CombinedDamageState(gks(1.0), S.ShearDamageState(0.0))) && !S.is_fractured(dm, st)
 
     # strength damage: the acting (delayed) damage of the tensile part
-    st_lag = CombinedDamageState(S.GradyKippState(0.8, 0.2, Int32(1), Int32(0)), S.ShearDamageState(0.3))
+    st_lag = CombinedDamageState(S.GradyKipp95State(0.8, 0.2, Int32(1), Int32(0)), S.ShearDamageState(0.3))
     @test S.damage_variable(st_lag) ≈ 1.0 && S.strength_damage(st_lag) ≈ 0.5
 
     # both parts are updated with the same arguments (flawless GK part: unchanged)
@@ -665,7 +773,7 @@ von_mises(σ) = sqrt(1.5) * norm(σ - tr(σ) / 3 * I3)
 with_energy(st, e) = SolidMaterialState(c = st.c, e = e, eos_state = st.eos_state, elastic_state = st.elastic_state,
                                         plastic_state = st.plastic_state, damage_state = st.damage_state)
 with_damage(st, D) = SolidMaterialState(c = st.c, e = st.e, eos_state = st.eos_state, elastic_state = st.elastic_state,
-                                        plastic_state = st.plastic_state, damage_state = S.GradyKippState(D, Int32(1), Int32(0)))
+                                        plastic_state = st.plastic_state, damage_state = S.GradyKipp95State(D, Int32(1), Int32(0)))
 
 @testset "SolidMaterial: reference state, stress assembly" begin
     V0, dx, dt = 1e-6, 1e-3, 1e-7
@@ -708,7 +816,7 @@ with_damage(st, D) = SolidMaterialState(c = st.c, e = st.e, eos_state = st.eos_s
     # material configurations: every option builds in both precisions, typos fail early
     configs = Iterators.product((Float32, Float64), (:tillotson, :murnaghan), (:hypoelastic, :hyperelastic))
     @test all(configs) do (T, eos, el)
-        Iron(T; eos, elasticity = el, damage = :grady_kipp) isa SolidMaterial{T} &&
+        Iron(T; eos, elasticity = el, damage = :grady_kipp95) isa SolidMaterial{T} &&
             Basalt(T; eos, elasticity = el) isa SolidMaterial{T}
     end
     @test_throws ErrorException Iron(Float64; eos = :ideal_gas)
@@ -830,7 +938,7 @@ end
     # under compression + shear:
     #   NullPlasticity, Lundborg-Yan(degrade_deviator = true): the damage model removes the shear
     #   Collins, Lundborg-Yan (default): the rubble keeps its frictional strength Y_d(p)
-    dm   = GradyKippDamage{Float64}(E = 53.1e9, m = 8.5, k = 3.0e39)
+    dm   = GradyKipp95Damage{Float64}(E = 53.1e9, m = 8.5, k = 3.0e39)
     coll = CollinsPlasticity(; Y0 = 1e5, Ym = 1.5e9, μi = 1.5, μd = 0.8)
     rubble(pl) = Basalt(Float64; damage = dm, plasticity = pl)
     run_D1(mat) = drive(mat, with_damage(initial_material_state(mat), 1.0), cshear, 1e-5, 400; V0)
@@ -857,8 +965,8 @@ end
     # intact strength; with D_act = 1 it is rubble. (Flawless state: the damage does not
     # evolve, so only the t_n value matters.)
     lag_mat = Basalt(Float64; plasticity = :lundborg,
-                     damage = GradyKippDamage{Float64}(E = 53.1e9, m = 8.5, k = 3.0e39, lag = 0.5))
-    with_gk(st, D, D_act) = remake_state(st; damage_state = S.GradyKippState(D, D_act, Int32(1), Int32(0)))
+                     damage = GradyKipp95Damage{Float64}(E = 53.1e9, m = 8.5, k = 3.0e39, lag = 0.5))
+    with_gk(st, D, D_act) = remake_state(st; damage_state = S.GradyKipp95State(D, D_act, Int32(1), Int32(0)))
     st_i = initial_material_state(lag_mat)
     Cc = 1e6 * @SMatrix([0.0 1.0 0.0; 1.0 0.0 0.0; 0.0 0.0 0.0])          # shear far beyond Y_d
     Fc = cbrt(0.98) * (I3 + 1e-7 * Cc)                                       # compressed, p ≈ 0.5 GPa
@@ -946,7 +1054,7 @@ end
 
 @testset "SolidMaterial: fractured particles" begin
     V0, dx, dt = 1e-6, 1e-3, 1e-8
-    dm  = GradyKippDamage{Float64}(E = 53.1e9, m = 8.5, k = 3.0e39)
+    dm  = GradyKipp95Damage{Float64}(E = 53.1e9, m = 8.5, k = 3.0e39)
     mat = Basalt(Float64; damage = dm, viscosity = BulkViscosity())
     nov = Basalt(Float64; damage = dm)
     m   = mat.ρ * V0
@@ -1036,7 +1144,7 @@ end
     # tensile_pressure_limit) and no shear (Y_d = 0 at p ≤ -Y0d); with p_t = 0 nothing is
     # left (identical to the Grady-Kipp degradation).
     V0  = 1e-6
-    dm  = GradyKippDamage{Float64}(E = 53.1e9, m = 8.5, k = 3.0e39)
+    dm  = GradyKipp95Damage{Float64}(E = 53.1e9, m = 8.5, k = 3.0e39)
     Cst(t) = 1e4 * I3 + 1e3 * @SMatrix([0.0 1.0 0.0; 1.0 0.0 0.0; 0.0 0.0 0.0])
     for (Y0d, p_lim) in ((0.0, 0.0), (2e6, 0.0), (1e5, 5e6))
         pl  = CollinsPlasticity(; Y0 = 1e5, Ym = 1.5e9, μi = 1.5, μd = 0.8, Y0d, tensile_pressure_limit = p_lim)

@@ -29,6 +29,7 @@ export AbstractEquationOfState, AbstractPorosity, AbstractElasticity # component
 export AbstractPlasticity, AbstractDamage, AbstractArtificialViscosity
 export init_state, init_states
 export update_eos
+export PolytropicEoS, PolytropicState
 export MurnaghanEOS, MurnaghanState                                 # Murnaghan EOS
 export TillotsonEOS, TillotsonState                                 # Tillotson EOS
 export HypoElasticity, HyperElasticity     # Hypoelastic strength model
@@ -39,7 +40,8 @@ export NullPlasticity, YieldPlasticity, PlasticState                # plasticity
 export AbstractStrength, VonMisesStrength, CollinsStrength, LundborgYanStrength
 export RadialReturn, DilatantFlow, NoSoftening, PlasticHeatSoftening, EnergySoftening
 export J2Plasticity, J2PlasticState, CollinsPlasticity, LundborgPlasticity   # presets
-export NoDamage, GradyKippDamage, GradyKippState, YanGradyKippDamage, YanGradyKippState
+export NoDamage, GradyKipp94Damage, GradyKipp94State, GradyKipp95Damage, GradyKipp95State
+export YanGradyKippDamage, YanGradyKippState
 export ShearDamage, ShearDamageState, CombinedDamage, CombinedDamageState
 # Material configs
 export Basalt, Iron, Aluminum, Nylon

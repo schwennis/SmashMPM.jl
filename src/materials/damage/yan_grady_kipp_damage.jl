@@ -17,7 +17,7 @@
 #   dD^⅓/dt = n_act c_g / R_s,   D <= n_act / n_f   (cap as in Benz & Asphaug)
 #
 # lag > 0: the stress is degraded with an acting damage D_act that relaxes towards D
-# with τ = lag dx / c (same as GradyKippDamage, see there). Yan et al. degrade the
+# with τ = lag dx / c (same as GradyKipp95Damage, see there). Yan et al. degrade the
 # stress one step late (Sec. 4.1.5); lag ≈ 0.5 corresponds to that at CFL ≈ 0.4.
 struct YanGradyKippDamage{T} <: AbstractDamage
     E::T
@@ -74,14 +74,14 @@ damage_variable(st::YanGradyKippState) = st.D
 @inline degradation(::YanGradyKippDamage, st::YanGradyKippState) = one(st.D_act) - st.D_act
 @inline is_fractured(dm::YanGradyKippDamage, st::YanGradyKippState) = st.D_act >= dm.D_frac
 
-# Tension degraded with (1 - D_act), none at all in fractured particles (see GradyKippDamage)
+# Tension degraded with (1 - D_act), none at all in fractured particles (see GradyKipp95Damage)
 @inline function degrade_pressure(dm::YanGradyKippDamage, st::YanGradyKippState, p)
     p < zero(p) || return p
     return is_fractured(dm, st) ? zero(p) : (one(st.D_act) - st.D_act) * p
 end
 @inline fractured_max_J(dm::YanGradyKippDamage) = dm.J_max
 
-# s is the UNDEGRADED deviator of t_{n+1} (after the return map), see GradyKippDamage.
+# s is the UNDEGRADED deviator of t_{n+1} (after the return map), see GradyKipp95Damage.
 @inline function update_damage(dm::YanGradyKippDamage, st::YanGradyKippState{T}, s, Δεp, ctx) where {T}
     st.n_f > zero(T) || return st
     kin, c = ctx.kin, ctx.c

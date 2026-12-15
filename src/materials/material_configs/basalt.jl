@@ -1,14 +1,15 @@
 """
-    Basalt(::Type{T}=Float64; eos=:tillotson, elasticity=:hypoelastic, damage=:grady_kipp,
+    Basalt(::Type{T}=Float64; eos=:tillotson, elasticity=:hypoelastic, damage=:grady_kipp95,
            plasticity=:none, porosity=NoPorosity(), viscosity=NoViscosity())
 
 Basalt with selectable components. `damage`,
 `plasticity` and `porosity` also accept ready-made instances.
 Symbols can be passed to use provided values instead.
 
-- `damage`: `:grady_kipp` (explicit flaws, Benz & Asphaug), `:yan_grady_kipp` (flaw
-  statistics of Yan et al. 2026), `:grady_kipp_shear` (Grady-Kipp + ShearDamage, for the
-  pressure dependent strengths), `:no_damage`.
+- `damage`: `:grady_kipp95` (all flaws explicit, Benz & Asphaug 1995), `:grady_kipp94`
+  (one explicit flaw per particle + implicit flaws, Benz & Asphaug 1994), `:yan_grady_kipp`
+  (flaw statistics of Yan et al. 2026), `:grady_kipp95_shear` / `:grady_kipp94_shear`
+  (Grady-Kipp + ShearDamage, for the pressure dependent strengths), `:no_damage`.
 - `plasticity` (all shear strengths Y are compared with √J2):
   - `:lundborg`: modified Lundborg model of Yan et al. (2026), Table 6
     (Y0 = 90 MPa, Ym = 1.5 GPa, μi = 1.5, μd = 0.8, qψ = 0.256, dilatant flow with the
@@ -18,14 +19,13 @@ Symbols can be passed to use provided values instead.
     examples/impact/material.cfg (Y0 = 0.1 MPa, Ym = 1.5 GPa, μi = tan 0.98, μd = tan 0.675,
     Y0d = 0, radial return, no melting).
   - `:none`: no strength limit.
-- `porosity`: e.g. `EpsilonAlphaPorosity(α0 = 1.25)`; the bulk reference density is then
-  ρ_s / α0 (stress free porous body).
+- `porosity`: an `AbstractPorosity` instance (default `NoPorosity()`).
 """
 function Basalt(
     ::Type{T} = Float64;
     eos::Symbol = :tillotson,
     elasticity::Symbol = :hypoelastic,
-    damage::Union{Symbol, AbstractDamage} = :grady_kipp,
+    damage::Union{Symbol, AbstractDamage} = :grady_kipp95,
     plasticity::Union{Symbol, AbstractPlasticity} = :none,
     porosity::AbstractPorosity = NoPorosity(),
     viscosity::AbstractArtificialViscosity = NoViscosity(),
@@ -71,19 +71,21 @@ function Basalt(
 # ---------------------------------------------------------------------------- #
 #                                    Damage                                    #
 # ---------------------------------------------------------------------------- #
-    gk() = GradyKippDamage{T}(        # flaws are distributed per body (Benz & Asphaug)
-        E = T(53.1e9),
-        m = 8.5,
-        k = 3.0e39,
-    )
+    # same Weibull parameters for all variants, flaws are distributed per body
+    gk95() = GradyKipp95Damage{T}(E = T(53.1e9), m = 8.5, k = 3.0e39)   # Benz & Asphaug 1995
+    gk94() = GradyKipp94Damage{T}(E = T(53.1e9), m = 8.5, k = 3.0e39)   # Benz & Asphaug 1994
     damage_inst = if damage isa AbstractDamage
         damage
-    elseif damage === :grady_kipp
-        gk()
+    elseif damage === :grady_kipp95
+        gk95()
+    elseif damage === :grady_kipp94
+        gk94()
     elseif damage === :yan_grady_kipp
         YanGradyKippDamage{T}(E = T(53.1e9), m = 8.5, k = 3.0e39)
-    elseif damage === :grady_kipp_shear
-        CombinedDamage(gk(), ShearDamage{T}())
+    elseif damage === :grady_kipp95_shear
+        CombinedDamage(gk95(), ShearDamage{T}())
+    elseif damage === :grady_kipp94_shear
+        CombinedDamage(gk94(), ShearDamage{T}())
     elseif damage === :no_damage
         NoDamage()
     else
@@ -105,7 +107,7 @@ function Basalt(
         error("Unknown plasticity model for basalt: :$plasticity")
     end
 
-    # bulk reference density ρ_ref / α0 (default of SolidMaterial)
+    # bulk reference density: default of SolidMaterial
     return SolidMaterial(; eos = eos_inst, porosity, elasticity = el_inst,
                          plasticity = pl_inst, damage = damage_inst, viscosity)
 end
