@@ -31,7 +31,7 @@ function Iron(
             Eiv = T(2.4e6),
             Ecv = T(8.67e6),
             a = T(0.5),
-            b = T(0.15),
+            b = T(1.5),         # Tillotson (1962): a + b = Γ0 = 2
             ρiv = zero(T)
         )
     elseif eos === :murnaghan
@@ -43,7 +43,7 @@ function Iron(
     # ---------------------------------------------------------------------------- #
     #                                  Elasticity                                  #
     # ---------------------------------------------------------------------------- #
-    μ = T(105e9)
+    μ = T(82e9)         # shear modulus of iron (E ≈ 211 GPa, ν ≈ 0.29)
     el_inst = if elasticity === :hyperelastic
         HyperElasticity{T}(μ)
     elseif elasticity === :hypoelastic

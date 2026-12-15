@@ -49,6 +49,7 @@
     B = zero(SMatrix{3, 3, T, 9})
     b_high = zero_higher(transfer, T)       # projections onto the higher modes (PolyPIC)
     v2_grid = zero(T)                       # Σ w |v_I - u|²  (heating only)
+    w_sum = zero(T)                         # S = Σ w of the nodes used (< 1 at clipped nodes)
     u_ref = zero(SVector{3, T})             # reference velocity of the projection loss
     have_ref = false
     mix_heat = zero(T)                      # Σ w ΔE_I / m_I  (heating only)
@@ -82,13 +83,14 @@
 
             if heating
                 # Bessel loss relative to the velocity u of the first node (Galilean
-                # invariant: ½Σw|v_I|² - ½|v|² = ½Σw|v_I - u|² - ½|v - u|² for Σw = 1).
+                # invariant: ½Σw|v_I|² - ½|v|²/S = ½Σw|v_I - u|² - ½|v - S u|²/S ≥ 0).
                 # Without u both terms are ~½|v|² and cancel in Float32 at high speed.
                 if !have_ref
                     u_ref, have_ref = v_grid, true
                 end
                 dv = v_grid - u_ref
                 v2_grid  += N * dot(dv, dv)
+                w_sum    += N
                 mix_heat += N * node_e_mix(grid_read_p, idx) / m   # mass share w m_p / m_I, per unit mass
             end
         end
@@ -116,11 +118,14 @@
     if heating
         # Kinetic energy lost by the transfer, per unit mass (all terms ≥ 0):
         #   projection  ½ Σ w |v_I|² - ½ Σ_α ν_α |c_α|², here relative to u_ref:
-        #               ½ Σ w |v_I - u|² - ½ |v - u|² - ½ Σ_{α≠0} ν_α |c_α|²
+        #               ½ Σ w |v_I - u|² - ½ |v - S u|² / S - ½ Σ_{α≠0} ν_α |c_α|²
+        #               (S = Σ w < 1 at clipped nodes: the kinetic energy ½|v|²(1/S - 1)
+        #               that leaves through the domain boundary is no heat)
         #   damping     energy of the G modes that the new stencil cannot take back
         #   mixing      share of the P2G mixing loss of the last step
-        dvel = vel - u_ref
-        e_particle = T(0.5) * (dot(dvel, dvel) + T(0.25) * dx^2 * sum(abs2, C)) + e_high
+        dvel = vel - w_sum * u_ref
+        dv2  = w_sum > zero(T) ? dot(dvel, dvel) / w_sum : zero(T)
+        e_particle = T(0.5) * (dv2 + T(0.25) * dx^2 * sum(abs2, C)) + e_high
         heat = T(0.5) * v2_grid - e_particle + e_damp + mix_heat
         mat_state = add_heat(material, mat_state, heat)
     end

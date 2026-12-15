@@ -7,8 +7,9 @@
 #
 #   D        = min(D_a + D_b, 1)              (total damage, e.g. in the Collins yield surface)
 #   g        = g_a g_b                        (degradation of the deviator)
-#   p        = degrade_b(degrade_a(p))        (pressure effects applied in turn)
-#   fractured  if one of both is fractured
+#   p        = degrade_b(degrade_a(p))        (pressure effects applied in turn,
+#                                              no tension once fractured)
+#   fractured  if one of both is fractured or the total damage reaches 1
 #
 # Each part is updated with the same arguments, so any two damage models can be
 # combined (nesting gives more than two).
@@ -57,10 +58,13 @@ end
 @inline degradation(dm::CombinedDamage, st::CombinedDamageState) =
     degradation(dm.tensile, st.tensile) * degradation(dm.shear, st.shear)
 
-@inline degrade_pressure(dm::CombinedDamage, st::CombinedDamageState, p) =
-    degrade_pressure(dm.shear, st.shear, degrade_pressure(dm.tensile, st.tensile, p))
+@inline function degrade_pressure(dm::CombinedDamage, st::CombinedDamageState, p)
+    p < zero(p) && is_fractured(dm, st) && return zero(p)     # e.g. D_t = D_s = 0.6
+    return degrade_pressure(dm.shear, st.shear, degrade_pressure(dm.tensile, st.tensile, p))
+end
 
 @inline is_fractured(dm::CombinedDamage, st::CombinedDamageState) =
-    is_fractured(dm.tensile, st.tensile) || is_fractured(dm.shear, st.shear)
+    is_fractured(dm.tensile, st.tensile) || is_fractured(dm.shear, st.shear) ||
+    strength_damage(st) >= one(strength_damage(st))
 
 @inline fractured_max_J(dm::CombinedDamage) = min(fractured_max_J(dm.tensile), fractured_max_J(dm.shear))

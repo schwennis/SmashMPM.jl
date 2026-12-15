@@ -77,7 +77,8 @@ end
 """Force per unit mass of the radial inverse square field at `pos`."""
 @inline function radial_inv_square_force(pos::SVector{3, T}, center, F_0) where {T}
     r_vec = pos .- center
-    r = norm(r_vec) + eps(T)
+    r = norm(r_vec)
+    iszero(r) && return zero(r_vec)         # singular point: no direction, no force
     return T(F_0) * (r_vec ./ (r^3))
 end
 
@@ -90,7 +91,7 @@ end
     T = eltype(mass)
 
     # Nur auswerten, wenn am Knoten tatsächlich Masse anliegt
-    if m > eps(T)
+    if m > zero(m)
         pos = node_position(origin, inv_dx, i, j, k)
         force_vec = radial_inv_square_force(pos, center, F_0)
 
@@ -129,7 +130,7 @@ end
     m = mass[l, t]
     T = eltype(mass)
 
-    if m > eps(T)
+    if m > zero(m)
         i, j, k = node_index(tile_keys[t], l)
         pos = node_position(origin, inv_dx, i, j, k)
         force_vec = radial_inv_square_force(pos, center, F_0)
@@ -175,7 +176,7 @@ end
     i, j, k = @index(Global, NTuple)
 
     m = mass[i, j, k]
-    if m > eps(eltype(mass))
+    if m > zero(m)
         f_vec = force_field[i, j, k]
         force_x[i, j, k] += m * f_vec[1]
         force_y[i, j, k] += m * f_vec[2]
@@ -213,7 +214,7 @@ end
     l, t = @index(Global, NTuple)
 
     m = mass[l, t]
-    if m > eps(eltype(mass))
+    if m > zero(m)
         i, j, k = node_index(tile_keys[t], l)
         a, b, c = i - lo[1] + 1, j - lo[2] + 1, k - lo[3] + 1
         if checkbounds(Bool, force_field, a, b, c)      # boundary tiles may stick out of the box

@@ -712,8 +712,10 @@ end
     @test upd(5e-5, 0.0).D ≈ 0.5
     @test upd(5e-5, 1.3e9).D ≈ 5e-3                           # confinement delays failure
     @test upd(1.0, 0.0).D == 1                                # capped
-    @test S.degradation(dm, S.ShearDamageState(1.0)) == 1     # acts through the yield surface
-    @test !S.is_fractured(dm, S.ShearDamageState(1.0))
+    @test S.degradation(dm, S.ShearDamageState(1.0)) == 1     # deviator: through the yield surface
+    @test S.degrade_pressure(dm, S.ShearDamageState(0.25), -1.0) ≈ -0.75     # tension released
+    @test S.degrade_pressure(dm, S.ShearDamageState(1.0), 2.0) == 2.0        # compression kept
+    @test S.is_fractured(dm, S.ShearDamageState(1.0)) && !S.is_fractured(dm, S.ShearDamageState(0.9))
     @test ShearDamage{Float32}() isa ShearDamage{Float32}
 end
 
@@ -732,8 +734,14 @@ end
     @test S.damage_variable(st) ≈ 0.7                                            # total damage
     @test S.damage_variable(CombinedDamageState(gks(0.8), S.ShearDamageState(0.5))) == 1
     @test S.degradation(dm, st) ≈ 0.6                                            # only GK scales s
-    @test S.degrade_pressure(dm, st, -1.0) ≈ -0.6 && S.degrade_pressure(dm, st, 1.0) == 1.0
+    @test S.degrade_pressure(dm, st, -1.0) ≈ -0.6 * 0.7 && S.degrade_pressure(dm, st, 1.0) == 1.0
     @test S.is_fractured(dm, CombinedDamageState(gks(1.0), S.ShearDamageState(0.0))) && !S.is_fractured(dm, st)
+    # sheared rubble (D_s = 1) and total damage ≥ 1 carry no tension
+    st_sh  = CombinedDamageState(gks(0.0), S.ShearDamageState(1.0))
+    st_sum = CombinedDamageState(gks(0.6), S.ShearDamageState(0.6))
+    @test S.is_fractured(dm, st_sh) && S.degrade_pressure(dm, st_sh, -1.0) == 0
+    @test S.is_fractured(dm, st_sum) && S.degrade_pressure(dm, st_sum, -1.0) == 0
+    @test S.degrade_pressure(dm, st_sum, 1.0) == 1.0
 
     # strength damage: the acting (delayed) damage of the tensile part
     st_lag = CombinedDamageState(S.GradyKipp95State(0.8, 0.2, Int32(1), Int32(0)), S.ShearDamageState(0.3))

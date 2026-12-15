@@ -148,6 +148,15 @@ reuse (Murnaghan).
 @inline correct_eos_energy(eos::AbstractEquationOfState, st, ρ, e_new, dpde, Δe) =
     first(update_eos(eos, st, ρ, e_new))
 
+"""
+    eos_energy(eos, e) -> e_eos
+
+Energy the EoS actually evaluates for the specific energy `e`. The linearized
+energy update uses ∂p/∂e only on this argument (p is constant where the EoS clamps e).
+Default: e. Tillotson: max(e, 0).
+"""
+@inline eos_energy(::AbstractEquationOfState, e) = e
+
 "Bulk sound speed of the reference configuration."
 @inline reference_soundspeed(eos::AbstractEquationOfState) = _not_implemented(:reference_soundspeed, eos)
 

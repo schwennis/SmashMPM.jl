@@ -341,9 +341,12 @@ end
     p_n    = T(acting_pressure(mat, st.damage_state, p_n_raw))  # pressure that acted at t_n
     e_pred = st.e + heat - (p_n + q) * Δv
 
-    p_raw  = T(pressure(th.eos_0)) / th.f_p + Δp_np1 + dpde * (e_pred - st.e)   # p(ρ_e, e*) linearized in e
+    # p(ρ_e, e*) linearized in the energy the EoS evaluates (clamped EoS: no change below the clamp)
+    Δe_eos = T(eos_energy(mat.eos, e_pred)) - T(eos_energy(mat.eos, st.e))
+    p_raw  = T(pressure(th.eos_0)) / th.f_p + Δp_np1 + dpde * Δe_eos
     p_pred = T(acting_pressure(mat, dm_st, p_raw))
-    k      = iszero(p_raw) ? dpde : dpde * (p_pred / p_raw)            # degradation also scales ∂p/∂e
+    k_e    = eos_energy(mat.eos, e_pred) == e_pred ? dpde : zero(T)     # slope at e*: 0 where e is clamped
+    k      = iszero(p_raw) ? k_e : k_e * (p_pred / p_raw)              # degradation also scales ∂p/∂e
 
     # Safeguard: the denominator approaches 0 only for extreme compression per step
     denom  = one(T) + T(0.5) * k * Δv

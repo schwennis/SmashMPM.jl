@@ -42,9 +42,15 @@ end
     return TillotsonState(p), c, dp_de
 end
 
-# Linearized pressure at the corrected energy (same linearization as the energy update)
-@inline correct_eos_energy(::TillotsonEOS{T}, st::TillotsonState{T}, ρ, e_new, dpde, Δe) where {T} =
-    TillotsonState(st.p + dpde * Δe)
+# The pressure is evaluated at max(e, 0) (see _tillotson_p_c_dpde): constant for e < 0
+@inline eos_energy(::TillotsonEOS, e) = max(e, zero(e))
+
+# Linearized pressure at the corrected energy (same linearization as the energy update).
+# Only the part of Δe above e = 0 changes p, otherwise p would drift off the clamped EoS.
+@inline function correct_eos_energy(eos::TillotsonEOS{T}, st::TillotsonState{T}, ρ, e_new, dpde, Δe) where {T}
+    Δe_eos = eos_energy(eos, e_new) - eos_energy(eos, e_new - Δe)
+    return TillotsonState(st.p + dpde * Δe_eos)
+end
 
 @inline function tillotson_eos_and_soundspeed(eos::TillotsonEOS{T}, ρ::T, e::T) where {T}
     p, c, _ = _tillotson_p_c_dpde(eos, ρ, e)

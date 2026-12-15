@@ -8,10 +8,12 @@
 #
 # The damage grows with the plastic strain; the failure strain increases with the
 # confining pressure (brittle-ductile transition at p_c). D_s does not scale the
-# stress itself (`degradation` = 1): it is meant for strength models that contain
-# the damage in the yield surface (CollinsPlasticity, LundborgPlasticity). With
-# J2Plasticity it only records the damage. Δεp comes from the pipeline (increment
-# of `equivalent_plastic_strain` in this step), p from the ConstitutiveContext.
+# deviator (`degradation` = 1): it is meant for strength models that contain the
+# damage in the yield surface (CollinsPlasticity, LundborgPlasticity). Tension is
+# released with (1 - D_s), and D_s = 1 counts as fractured: sheared rubble carries
+# no tension (Collins replaces this by its own tensile cap, see `acting_pressure`).
+# Δεp comes from the pipeline (increment of `equivalent_plastic_strain` in this
+# step), p from the ConstitutiveContext.
 #
 # The same structure (ΔD = Δεp / ε_f(p, …)) is the damage law of Johnson-Holmquist
 # (JH2, ε_f = D1 (P* + T*)^D2) and Johnson-Cook; such a model only needs its own
@@ -52,3 +54,10 @@ init_state(::ShearDamage{T}) where {T} = ShearDamageState(zero(T))
 end
 
 @inline degradation(::ShearDamage, st::ShearDamageState) = true    # acts through the yield surface
+
+# Tension of shear damaged material: (1 - D_s) p; compression is always transmitted
+@inline function degrade_pressure(::ShearDamage, st::ShearDamageState, p)
+    p < zero(p) || return p
+    return (one(st.D) - st.D) * p
+end
+@inline is_fractured(::ShearDamage, st::ShearDamageState) = st.D >= one(st.D)
