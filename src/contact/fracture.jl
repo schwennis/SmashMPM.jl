@@ -56,7 +56,7 @@ friction per kind of pair.
 - `μ_body`:   between fields of different contact groups
 - `μ_crack`:  between the two sides of a crack (base / split of one group)
 - `μ_dust`:   between a dust field and any other field
-- `D_split`:  a node counts as damaged if the largest particle damage there is ≥ D_split
+- `D_split`:  a node counts as damaged if its nodal damage D_I is ≥ D_split
 - `min_frac`: a field takes part at a node if it has ≥ min_frac of the node mass
 - `max_iter`, `tol`: PGS sweeps and relative tolerance (impulse / max |p|)
 

@@ -551,13 +551,19 @@ end
     @test upd(st_max, -0.5e-4 * dmf.E, 1.0) == st_max                # damage never heals
     @test upd(st_max, -1e-3 * dmf.E, 1.0).D == 1                     # all flaws active: destroyed
 
-    # crack strain from the UNDAMAGED stress ε = σ_max / E: a half damaged particle whose
-    # undegraded deviator is just below the weakest flaw does not grow. (Before:
-    # σ / ((1 - D) E) doubled ε when the yield surface contains D, Lundborg/Collins.)
+    # crack strain from the damaged/undegraded stress: compression suppresses crack growth
+    # via p / (1 - D_act), while tension uses p directly.
     st_h  = S.GradyKipp95State(0.5, Int32(1), Int32(3))
     s_dev = 0.9e-4 * dmf.E * M3(1, 0, 0, 0, -0.5, 0, 0, 0, -0.5)    # σ_max = 0.9e-4 E
     @test S.update_damage(dmf, st_h, s_dev, 0.0, (p = 0.0, kin = k(1e-7), c = c)) == st_h
     @test S.update_damage(dmf, st_h, 1.2 * s_dev, 0.0, (p = 0.0, kin = k(1e-7), c = c)).D > 0.5
+    s_comp = 1.5e-4 * dmf.E * M3(1, 0, 0, 0, -0.5, 0, 0, 0, -0.5)   # max_eig(s) = 1.5e-4 E
+    p_comp = 0.4e-4 * dmf.E                                         # undamaged: 1.1e-4 E > ε_1; at D_act=0.5: 0.7e-4 E < ε_1
+    @test S.update_damage(dmf, st, s_comp, 0.0, (p = p_comp, kin = k(1e-7), c = c)).D > 0
+    @test S.update_damage(dmf, st_h, s_comp, 0.0, (p = p_comp, kin = k(1e-7), c = c)) == st_h
+    st_full = S.GradyKipp95State(0.5, 1.0, Int32(1), Int32(3))
+    st_full_upd = S.update_damage(dmf, st_full, s_comp, 0.0, (p = p_comp, kin = k(1e-7), c = c))
+    @test isfinite(st_full_upd.D) && st_full_upd.D == 0.5
 
     # delayed response: the strength sees the acting damage D_act, export / contact see D
     st_lag = S.GradyKipp95State(0.9, 0.3, Int32(1), Int32(3))
@@ -650,6 +656,15 @@ end
     @test upd(dm, st_1, -2.5e-4 * dm.E, 1.0).D == 1                     # D <= 1
     st_h = S.GradyKipp94State(0.5, 1e-4, -Inf)
     @test upd(dm, st_h, -0.5e-4 * dm.E, 1.0) == st_h                    # never heals
+
+    # compressive suppression: p > 0 enters as p / (1 - D_act)
+    s_comp = 1.5e-4 * dm.E * M3(1, 0, 0, 0, -0.5, 0, 0, 0, -0.5)
+    p_comp = 0.4e-4 * dm.E
+    @test S.update_damage(dm, st, s_comp, 0.0, (p = p_comp, kin = k(1e-7), c = c)).D > 0
+    @test S.update_damage(dm, st_h, s_comp, 0.0, (p = p_comp, kin = k(1e-7), c = c)) == st_h
+    st_full = S.GradyKipp94State(0.5, 1.0, 1e-4, -Inf)
+    st_full_upd = S.update_damage(dm, st_full, s_comp, 0.0, (p = p_comp, kin = k(1e-7), c = c))
+    @test isfinite(st_full_upd.D) && st_full_upd.D == 0.5
 
     # explicit + implicit flaws against Eq. (34) written out with α_i of Eq. (20)
     k_loc = 1e36

@@ -280,6 +280,22 @@ end
     @test all(u -> u.split > 0 && u.dust == 0 && u.base > 0, usage)
     @test fracture_field_usage(colliding_blocks()) == map(ps -> (base = length(ps.particles), split = 0, dust = 0),
                                                           colliding_blocks().particle_sets)
+
+    # delayed response: particle_damage follows D_act, not D
+    mat_gk = soft_breakable()
+    st_lag = S.remake_state(S.initial_material_state(mat_gk);
+                            damage_state = S.GradyKipp95State(0.9, 0.3, Int32(1), Int32(3)))
+    @test S.particle_damage(mat_gk, st_lag, Float64) == 0.3
+
+    # isolated damaged particle (D = 1) inside an intact block: nodal average D_I << D_split
+    iso = cracked_bar(FractureContact(dust = false); grid_type = G, w = 0.0)
+    ps1 = iso.particle_sets[1]
+    i_iso = argmin([norm(p - V3(-0.05, 0.0, 0.0)) for p in ps1.particles.pos])
+    s_iso, d_iso = ps1.particles.mat_state[i_iso], ps1.particles.mat_state[i_iso].damage_state
+    ps1.particles.mat_state[i_iso] = S.remake_state(s_iso;
+        damage_state = S.GradyKipp95State(1.0, d_iso.first_flaw, d_iso.n_flaws))
+    run!(iso, 2)
+    @test all(u -> u.split == 0, fracture_field_usage(iso))
 end
 
 @testset "Heat bookkeeping with fracture contact ($(nameof(G)), $scheme)" for

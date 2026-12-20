@@ -211,8 +211,7 @@ end
     # if the whole tensor is scaled with (1 - D); with a yield surface that contains D
     # (Lundborg, Collins: deviator not degraded) that form overestimated ε by 1/(1 - D)
     # and accelerated the damage itself.
-    σ     = s - T(ctx.p) * I
-    ε_eff = max_principal_stress(σ) / dm.E
+    ε_eff = effective_tensile_strain(s, T(ctx.p), st.D_act, T(dm.E))
 
     D = st.D
 

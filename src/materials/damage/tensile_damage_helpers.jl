@@ -25,3 +25,20 @@ end
     r = clamp(det((σ - q * I) / p) / 2, -one(T), one(T))
     return q + 2p * cos(acos(r) / 3)
 end
+
+
+# Effective tensile strain of Benz & Asphaug (1994 Eq. 39, 1995):
+#   σ_dam = (1 - D_act) s - p_dam I,   p_dam = (1 - D_act) p (p < 0),  p (p ≥ 0)
+#   ε = max_eig(σ_dam) / ((1 - D_act) E)
+#     = (max_eig(s) - p) / E                for p ≤ 0  (tension)
+#     = (max_eig(s) - p / (1 - D_act)) / E  for p > 0  (compression suppresses crack growth)
+@inline function effective_tensile_strain(s::SMatrix{3, 3, T, 9}, p::T, D_act::T, E::T) where {T}
+    g = one(T) - D_act
+    if p > zero(T)
+        g > zero(T) || return zero(T)
+        p_eff = p / g
+    else
+        p_eff = p
+    end
+    return (max_principal_stress(s) - p_eff) / E
+end

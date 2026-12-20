@@ -166,8 +166,7 @@ end
 @inline function update_damage(dm::GradyKipp94Damage, st::GradyKipp94State{T}, s, Δεp, ctx) where {T}
     kin, c = ctx.kin, T(ctx.c)
 
-    σ = s - T(ctx.p) * I
-    ε = T(max_principal_stress(σ) / dm.E)
+    ε = effective_tensile_strain(s, T(ctx.p), st.D_act, T(dm.E))
 
     D = st.D
     if ε > st.ε_th                                   # explicit flaw active (also false for NaN)

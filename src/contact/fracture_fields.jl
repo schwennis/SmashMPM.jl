@@ -8,7 +8,7 @@
 #   dust    the particle was completely damaged at the start of the step
 #           (is_fractured; decided one step late, so the dust tiles can be
 #           activated before the step)
-#   split   intact particle at a damaged node I (D_max,I ≥ D_split) with
+#   split   intact particle at a damaged node I (D_I ≥ D_split) with
 #           ∇D_p · ∇D_I < 0 (Homel & Herbold 2017): the other side of the crack.
 #           ∇D_I is the ∇D_p of the winner (below); in the first step of a new
 #           crack there is no winner yet, then the gradient of the nodal damage
@@ -25,7 +25,6 @@
 #   mD        Σ N m_p D_p                       nodal damage D_I = mD / (m_base + mX)
 #   mX        Σ N m_p of the particles in the   (m_base: mass of the base field there;
 #             split / dust fields                intact particles scatter nothing extra)
-#   D_max     max D_p over the support          Float32 bits, atomic max
 #   winner    particle with the largest |∇D_p|  key (|∇D_p| Float32 bits) << 32
 #                                                | set << 28 | particle, atomic max
 #   gD        ∇D_p of the winner                filled after the P2G
@@ -60,7 +59,7 @@ const MAX_FRACTURE_PARTICLES = 1 << 28     # 28 bits in the winner key
 """Damage D ∈ [0, 1] of a particle (0 for materials without damage)."""
 @inline particle_damage(material, state, ::Type{T}) where {T} = zero(T)
 @inline particle_damage(mat::SolidMaterial, st::SolidMaterialState, ::Type{T}) where {T} =
-    T(damage_variable(st.damage_state))
+    T(strength_damage(st.damage_state))
 
 """True if the particle is completely damaged (dust field of FractureContact)."""
 @inline particle_dust(material, state) = false
@@ -88,7 +87,6 @@ end
 struct DamageNode{T}
     mD::T
     mX::T
-    D_max::UInt32
     winner::UInt64
     gD::SVector{3, T}
 end
@@ -96,13 +94,13 @@ end
 function _allocate_damage(backend, ::Type{T}, dims) where {T}
     z(TT) = _to_backend(backend, zeros(TT, dims))
     gD = StructArray{SVector{3, T}}((x = z(T), y = z(T), z = z(T)))
-    return StructArray{DamageNode{T}}((mD = z(T), mX = z(T), D_max = z(UInt32), winner = z(UInt64), gD = gD))
+    return StructArray{DamageNode{T}}((mD = z(T), mX = z(T), winner = z(UInt64), gD = gD))
 end
 _allocate_damage(field::AbstractGrid, state) =
     _allocate_damage(KernelAbstractions.get_backend(state.mass), eltype(state.mass), size(state.mass))
 
 function _clear_damage!(d, cols)
-    for a in (d.mD, d.mX, d.D_max, d.winner, d.gD.x, d.gD.y, d.gD.z)
+    for a in (d.mD, d.mX, d.winner, d.gD.x, d.gD.y, d.gD.z)
         fill!(_damage_view(a, cols), 0)
     end
     return nothing
@@ -279,7 +277,6 @@ struct BoundFractureWrite{A, DS, R, MK, GD, C, T}
     dust::Bool              # dust particle (state at the start of the step)
     gD::SVector{3, T}       # ∇D_p
     D::T                    # D_p after the update (damage data, split only)
-    D_bits::UInt32
     key::UInt64             # winner key (0: no gradient / no split)
     mask_old::UInt64        # mask of the last P2G (stored only if it changes)
 end
@@ -360,7 +357,7 @@ end
     g32  = Float32(norm(gD))            # always 0 without split (no ∇D accumulated)
     key  = g32 > 0 ? (UInt64(reinterpret(UInt32, g32)) << 32) | (UInt64(g.set) << 28) | UInt64(p_idx) : UInt64(0)
     return BoundFractureWrite(g.fields, g.damage, gr, g.masks, g.grad_D, g.contact,
-                              dust, gD, D, reinterpret(UInt32, Float32(D)), key, gr.mask)
+                              dust, gD, D, key, gr.mask)
 end
 
 @inline function stencil_cache(g::BoundFractureWrite, spline, base)
@@ -395,14 +392,14 @@ end
 
 # crack side per node: damaged node of the read state and ∇D_p · ∇D_I < 0
 @inline function _split_mask(g::BoundFractureWrite, spline, base, lo, w)
-    r      = g.read
-    rc     = stencil_cache(r.fields[1], spline, base)       # read damage (base layout) at this stencil
-    D_bits = reinterpret(UInt32, Float32(g.contact.D_split))
-    mask   = UInt64(0)
+    r       = g.read
+    rc      = stencil_cache(r.fields[1], spline, base)       # read damage (base layout) at this stencil
+    D_split = typeof(g.D)(g.contact.D_split)
+    mask    = UInt64(0)
     for dk in 0:w-1, dj in 0:w-1, di in 0:w-1
         I, status = node_slot(r.fields[1], rc, lo[1] + di, lo[2] + dj, lo[3] + dk)
         status == NODE_OK || continue
-        r.damage.D_max[I...] >= D_bits || continue
+        _nodal_damage(r, I) >= D_split || continue
         i, j, k = lo[1] + di, lo[2] + dj, lo[3] + dk
         # ∇D_I: gradient of the winner; a fresh crack has no winner yet (its particle
         # gradients appear one step later): then the gradient of the nodal damage
@@ -454,9 +451,8 @@ end
     if g.contact.split & base_ok        # damage data of the group (base field layout)
         d = g.damage
         s != 1     && atomic_add!(d.mX, Ib, dm)         # mass outside of the base field
-        g.D_bits > 0 && atomic_add!(d.mD, Ib, dm * g.D)
-        g.D_bits > 0 && atomic_max!(d.D_max,  Ib, g.D_bits)
-        g.key    > 0 && atomic_max!(d.winner, Ib, g.key)
+        g.D    > 0 && atomic_add!(d.mD, Ib, dm * g.D)
+        g.key  > 0 && atomic_max!(d.winner, Ib, g.key)
     end
     return nothing
 end
@@ -530,9 +526,10 @@ Adapt.@adapt_structure DustParticles
 
 # split tiles: the tiles of the damaged nodes of the base read state (with or
 # without a winner: a fresh crack uses the nodal damage gradient)
-@kernel function flag_split_tiles_kernel!(map_split, d, keys_base, D_bits)
+@kernel function flag_split_tiles_kernel!(map_split, d, base_mass, keys_base, D_split)
     l, t = @index(Global, NTuple)
-    if d.D_max[l, t] >= D_bits
+    mD = d.mD[l, t]
+    if mD > zero(mD) && mD >= D_split * (base_mass[l, t] + d.mX[l, t])
         insert_tile!(map_split, keys_base[t])
     end
 end
@@ -584,11 +581,11 @@ _reset_split!(field::DenseGrid, base, d_read, c) = grid_reset!(field)
 function _reset_split!(field::SparseGrid, base::SparseGrid, d_read, c)
     grid_reset!(field)
     n = base.n_active_read
-    D_bits = reinterpret(UInt32, Float32(c.D_split))
+    D_split = eltype(d_read.mD)(c.D_split)
     activate_tiles!(field) do map
         n == 0 && return nothing
         backend = KernelAbstractions.get_backend(d_read.mD)
-        flag_split_tiles_kernel!(backend)(map, d_read, base.map_read.tile_keys, D_bits;
+        flag_split_tiles_kernel!(backend)(map, d_read, base.state_read.mass, base.map_read.tile_keys, D_split;
                                           ndrange = (TILE_VOLUME, n))
         KernelAbstractions.synchronize(backend)
     end
