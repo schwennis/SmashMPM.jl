@@ -13,64 +13,16 @@
 #   where l ∈ [1, TILE_VOLUME] and t ∈ [1, n_active]
 #
 # The tile index t is found from the global node index (i, j, k) via a tile map
-# (AbstractTileMap, e.g. TileHashMap):  find_node(map, domain, i, j, k) -> (l, t)
+# (AbstractTileMap, e.g. TileHashMap):  find_node(map, nodes, i, j, k) -> (l, t)
 #
-# ---------------------------------------------------------------------------- #
-# Domain / open boundaries
-# ---------------------------------------------------------------------------- #
 # `origin` is the position of node (1, 1, 1) and only defines the coordinate
 # frame. Node indices may be <= 0 or arbitrarily large, the tile keys are
-# signed and domain independent. Whether the grid is bounded is decided by
-#
-#   OpenDomain()          no bounds at all, particles may go anywhere
-#                         (limited only by the key range, ±2^20 tiles per axis).
-#                         Use with NullBoundaryCondition.
-#   BoxDomain(lo, hi)     nodes lo..hi (inclusive) exist, everything outside is
-#                         clipped as in the DenseGrid. Needed for wall boundary
-#                         conditions (NoSlipBoundary uses the padding at the box faces).
+# signed and domain independent. With an OpenDomain the grid has no bounds
+# (limited only by the key range, ±2^20 tiles per axis); with a BoxDomain it
+# holds the nodes 1..N of the box incl. its ghost nodes (`nodes`, an IndexBox),
+# everything outside is clipped as in the DenseGrid.
 # ---------------------------------------------------------------------------- #
-
-# ---------------------------------------------------------------------------- #
-#                                    Domains                                   #
-# ---------------------------------------------------------------------------- #
-abstract type AbstractDomain end
-
-"""Unbounded domain (open boundary conditions)."""
-struct OpenDomain <: AbstractDomain end
-
-"""Bounded domain of the node indices lo..hi (inclusive, 1-based global indices)."""
-struct BoxDomain <: AbstractDomain
-    lo::SVector{3, Int}
-    hi::SVector{3, Int}
-end
-"""Box of the nodes 1..N, i.e. the same nodes as a DenseGrid of size N."""
-BoxDomain(N::SVector{3, Int}) = BoxDomain(SVector(1, 1, 1), N)
-
-@inline node_in_domain(::OpenDomain, i, j, k) = true
-@inline node_in_domain(d::BoxDomain, i, j, k) =
-    (d.lo[1] <= i <= d.hi[1]) & (d.lo[2] <= j <= d.hi[2]) & (d.lo[3] <= k <= d.hi[3])
-
-"""Clip a node range [lo, hi] to the domain."""
-@inline clip_range(::OpenDomain, lo, hi) = (lo, hi)
-@inline clip_range(d::BoxDomain, lo, hi) = (max.(lo, d.lo), min.(hi, d.hi))
-
-"""Upper bound for the number of tiles the domain can ever activate."""
-max_domain_tiles(::OpenDomain) = Int(typemax(Int32))    # tile indices are Int32
-max_domain_tiles(d::BoxDomain) = prod(tile_coord.(d.hi) .- tile_coord.(d.lo) .+ 1)
-
-function check_domain(d::BoxDomain)
-    @assert all(d.lo .<= d.hi) "BoxDomain: lo must be <= hi"
-    tlo, thi = tile_coord.(d.lo), tile_coord.(d.hi)
-    @assert tile_in_key_range(tlo...) && tile_in_key_range(thi...) "BoxDomain too large for the tile key range"
-    return nothing
-end
-check_domain(::OpenDomain) = nothing
-
-
-# ---------------------------------------------------------------------------- #
-#                                  SparseGrid                                  #
-# ---------------------------------------------------------------------------- #
-mutable struct SparseGrid{T, S<:StructArray, M<:AbstractTileMap, D<:AbstractDomain} <: AbstractGrid
+mutable struct SparseGrid{T, S <: StructArray, M <: AbstractTileMap, D <: AbstractDomain, B} <: AbstractGrid
     state_read::S               # tile pool, g2p2g reads from here
     state_write::S              # tile pool, g2p2g writes to here
     map_read::M                 # tile key -> tile index for state_read
@@ -78,8 +30,8 @@ mutable struct SparseGrid{T, S<:StructArray, M<:AbstractTileMap, D<:AbstractDoma
     n_active_read::Int          # tiles 1:n_active_read of state_read are in use
     n_active_write::Int         # tiles 1:n_active_write of state_write are in use
 
-    domain::D                   # OpenDomain() or BoxDomain(lo, hi)
-    padding::Int                # padding width in nodes (only used by wall BCs on a BoxDomain)
+    domain::D                   # physical domain (walls of the boundary conditions)
+    nodes::B                    # IndexBox of the nodes that exist, nothing: unbounded
 
     origin::SVector{3, T}       # position of node (1, 1, 1), defines the coordinate frame only
     inv_dx::T                   # 1/dx, where dx is the node spacing
@@ -87,50 +39,45 @@ end
 
 
 function _allocate_tile_pool(backend, ::Type{T}, max_tiles::Int) where {T}
-    new_field() = _to_backend(backend, zeros(T, TILE_VOLUME, max_tiles))
-    momentum = StructArray{SVector{3, T}}((x=new_field(), y=new_field(), z=new_field()))
-    force = StructArray{SVector{3, T}}((x=new_field(), y=new_field(), z=new_field()))
-    return StructArray{GridNode{T}}((mass=new_field(), momentum=momentum, force=force, e_mix=new_field()))
+    return _allocate_grid_state(backend, T, (TILE_VOLUME, max_tiles))
 end
 
+"""Upper bound for the number of tiles a grid can ever activate."""
+max_box_tiles(::Nothing) = Int(typemax(Int32))    # tile indices are Int32
+max_box_tiles(b::IndexBox) = prod(tile_coord.(b.hi) .- tile_coord.(b.lo) .+ 1)
+
+check_index_box(::Nothing) = nothing
+function check_index_box(b::IndexBox)
+    tlo, thi = tile_coord.(b.lo), tile_coord.(b.hi)
+    tile_in_key_range(tlo...) && tile_in_key_range(thi...) ||
+        throw(ArgumentError("SparseGrid: box too large for the tile key range"))
+    return nothing
+end
 
 """
-    SparseGrid(dx, origin; domain=OpenDomain(), padding=0,
-               tile_map=TileHashMap, backend=CPU(), max_tiles=4096)
+    SparseGrid(dx, origin, N, domain; tile_map = TileHashMap, backend = CPU(), max_tiles = 4096)
 
-Sparse tile grid. With the default `OpenDomain()` the grid has no bounds
-(open boundary conditions). `max_tiles` is only the initial pool size; the
-pool grows automatically in `activate_tiles!`.
+Sparse tile grid, node (1, 1, 1) at `origin`. `N = nothing` (with an
+`OpenDomain`): no bounds; otherwise the grid holds the nodes 1..N like a
+`DenseGrid` of size N. `max_tiles` is only the initial pool size; the pool grows
+automatically in `activate_tiles!`. `build_mpm_model` chooses `origin` and `N`
+from the domain (`grid_nodes`).
 """
-function SparseGrid(dx::T, origin::SVector{3, T};
-                    domain::AbstractDomain=OpenDomain(),
-                    padding::Int=0,
-                    tile_map::Type{<:AbstractTileMap}=TileHashMap,
-                    backend=CPU(),
-                    max_tiles::Int=4096) where {T}
-    check_domain(domain)
-    max_tiles = clamp(max_tiles, 1, max_domain_tiles(domain))
-
+function SparseGrid(dx::T, origin::SVector{3, T}, N::Union{Nothing, SVector{3, Int}}, domain::AbstractDomain;
+                    tile_map::Type{<:AbstractTileMap} = TileHashMap, backend = CPU(),
+                    max_tiles::Int = 4096) where {T}
+    nodes = index_box(N)
+    check_index_box(nodes)
+    max_tiles = clamp(max_tiles, 1, max_box_tiles(nodes))
     return SparseGrid(
         _allocate_tile_pool(backend, T, max_tiles),
         _allocate_tile_pool(backend, T, max_tiles),
         new_tile_map(tile_map, backend, max_tiles),
         new_tile_map(tile_map, backend, max_tiles),
         0, 0,
-        domain, padding,
+        domain_to(T, domain), nodes,
         origin, one(T) / dx,
     )
-end
-
-"""
-    SparseGrid(dx, N, origin, padding=2, tile_map=TileHashMap, backend=CPU(); max_tiles=4096)
-
-Bounded sparse grid with the same nodes as `DenseGrid(dx, N, origin, padding, backend)`.
-"""
-function SparseGrid(dx::T, N::SVector{3, Int}, origin::SVector{3, T}, padding::Int=2,
-                    tile_map::Type{<:AbstractTileMap}=TileHashMap, backend=CPU();
-                    max_tiles::Int=4096) where {T}
-    return SparseGrid(dx, origin; domain=BoxDomain(N), padding, tile_map, backend, max_tiles)
 end
 
 
@@ -150,15 +97,15 @@ Such particles cannot be mapped to tiles and are counted as missed.
     (abs(grid_pos[3]) < T(MAX_GRID_COORD))
 
 """
-    find_node(map, domain, i, j, k) -> (l, t)
+    find_node(map, nodes, i, j, k) -> (l, t)
 
 Converts global node indices (1-based, may be <= 0) to the local node index
 l ∈ 1:TILE_VOLUME and the tile index t. Returns t = 0 if the tile is not
-active or the node lies outside the domain.
+active or the node lies outside the index box `nodes`.
 """
-@inline function find_node(map::AbstractTileMap, domain::AbstractDomain, i, j, k)
+@inline function find_node(map::AbstractTileMap, nodes, i, j, k)
     l = local_index(i, j, k)
-    node_in_domain(domain, i, j, k) || return l, 0
+    in_box(nodes, i, j, k) || return l, 0
     ti, tj, tk = tile_coord(i), tile_coord(j), tile_coord(k)
     tile_in_key_range(ti, tj, tk)   || return l, 0
     return l, find_tile(map, tile_key(ti, tj, tk))
@@ -181,7 +128,7 @@ end
 struct AllParticles end
 @inline (::AllParticles)(p_idx) = true
 
-@kernel function activate_tiles_kernel!(map, positions, origin, inv_dx, domain, spline, margin, keep)
+@kernel function activate_tiles_kernel!(map, positions, origin, inv_dx, nodes, spline, margin, keep)
     p_idx = @index(Global, Linear)
 
     grid_pos = grid_position(positions[p_idx], inv_dx, origin)
@@ -190,9 +137,9 @@ struct AllParticles end
         # filtered out (e.g. not a dust particle): this map does not need its tiles
     elseif grid_pos_representable(grid_pos)
         lo, hi = stencil_node_range(spline, grid_pos, margin)
-        lo, hi = clip_range(domain, lo, hi)
+        lo, hi = clip_range(nodes, lo, hi)
 
-        if all(lo .<= hi)       # stencil (partly) inside the domain
+        if all(lo .<= hi)       # stencil (partly) inside the box
             for tk in tile_coord(lo[3]):tile_coord(hi[3]),
                 tj in tile_coord(lo[2]):tile_coord(hi[2]),
                 ti in tile_coord(lo[1]):tile_coord(hi[1])
@@ -216,7 +163,7 @@ function register_tiles!(map::AbstractTileMap, grid::SparseGrid, positions, spli
     isempty(positions) && return nothing
     backend = KernelAbstractions.get_backend(map.tile_keys)
     kernel = activate_tiles_kernel!(backend)
-    kernel(map, positions, grid.origin, grid.inv_dx, grid.domain, spline, margin, keep;
+    kernel(map, positions, grid.origin, grid.inv_dx, grid.nodes, spline, margin, keep;
            ndrange=length(positions))
     KernelAbstractions.synchronize(backend)
     return nothing
@@ -260,7 +207,7 @@ Core of the activation: `register!(map)` inserts the needed tiles into the
 function activate_tiles!(register!::F, grid::SparseGrid{T}) where {F, T}
     backend  = KernelAbstractions.get_backend(grid.state_write.mass)
     MapType  = typeof(grid.map_write)
-    domain_max = max_domain_tiles(grid.domain)
+    box_max  = max_box_tiles(grid.nodes)
 
     while true
         register!(grid.map_write)
@@ -273,7 +220,7 @@ function activate_tiles!(register!::F, grid::SparseGrid{T}) where {F, T}
 
         if n >= count_limit(grid.map_write)
             # Stage 1: saturated map, true tile count unknown. Recount with a larger map.
-            new_map_max = min(4 * max_tiles(grid.map_write), domain_max)
+            new_map_max = min(4 * max_tiles(grid.map_write), box_max)
             @debug "SparseGrid: tile map saturated at $n tiles, recounting with room for $new_map_max"
             grid.map_write = new_tile_map(MapType, backend, new_map_max)
             continue
@@ -281,7 +228,7 @@ function activate_tiles!(register!::F, grid::SparseGrid{T}) where {F, T}
 
         # Stage 2: exact count. The write grid holds no data yet, so just replace it.
         new_max = n <= pool_tiles(grid) ? pool_tiles(grid) :     # fits after all: keep the pool
-                  min(max(ceil(Int, n * TILE_POOL_HEADROOM), n), domain_max)
+                  min(max(ceil(Int, n * TILE_POOL_HEADROOM), n), box_max)
         if new_max != pool_tiles(grid)
             @info "SparseGrid: growing tile pool from $(pool_tiles(grid)) to $new_max tiles ($n active)"
             grid.state_write = _allocate_tile_pool(backend, T, new_max)
@@ -292,20 +239,20 @@ end
 
 
 """
-    count_tiles(positions, dx, origin, spline; domain=OpenDomain(), margin=ACTIVATION_MARGIN)
+    count_tiles(positions, dx, origin, spline, nodes; margin = ACTIVATION_MARGIN)
 
 Count (on the host) the number of tiles that would be activated by the given
-positions. Useful to choose `max_tiles` up front.
+positions in a grid with the index box `nodes` (`nothing`: unbounded).
+Used to choose the initial pool size.
 """
-function count_tiles(positions, dx::T, origin::SVector{3, T}, spline;
-                     domain::AbstractDomain=OpenDomain(),
+function count_tiles(positions, dx::T, origin::SVector{3, T}, spline, nodes;
                      margin::Int=ACTIVATION_MARGIN) where {T}
     inv_dx = one(T) / dx
     keys   = Set{TileKey}()
     for pos in positions
         grid_pos = grid_position(pos, inv_dx, origin)
         grid_pos_representable(grid_pos) || continue
-        lo, hi = clip_range(domain, stencil_node_range(spline, grid_pos, margin)...)
+        lo, hi = clip_range(nodes, stencil_node_range(spline, grid_pos, margin)...)
         all(lo .<= hi) || continue
         for tk in tile_coord(lo[3]):tile_coord(hi[3]),
             tj in tile_coord(lo[2]):tile_coord(hi[2]),
@@ -317,32 +264,14 @@ function count_tiles(positions, dx::T, origin::SVector{3, T}, spline;
     return length(keys)
 end
 
-# Bounded variant with the DenseGrid signature
-count_tiles(positions, dx::T, N::SVector{3, Int}, origin::SVector{3, T}, spline;
-            margin::Int=ACTIVATION_MARGIN) where {T} =
-    count_tiles(positions, dx, origin, spline; domain=BoxDomain(N), margin)
-
 
 # ---------------------------------------------------------------------------- #
 #                         Grid interface (like DenseGrid)                      #
 # ---------------------------------------------------------------------------- #
-"""
-    grid_reset!(grid::SparseGrid, particle_sets, spline, selected = all_sets(particle_sets))
+"""Columns of the sparse tile pool that currently hold write data."""
+@inline active_view(grid::SparseGrid, field) = view(field, :, 1:grid.n_active_write)
 
-Swap read <-> write, clear the new write state and activate the tiles that
-the next G2P2G step can write to (from the current positions of the
-`selected` particle sets). This is the variant used by `step!`.
-
-`grid_reset!(grid)` alone only swaps and clears; the write grid then has no
-active tiles until `activate_tiles!` is called.
-"""
-function grid_reset!(grid::SparseGrid, particle_sets, spline, selected = all_sets(particle_sets))
-    grid_reset!(grid)
-    activate_tiles!(grid, particle_sets, spline, selected)
-    return nothing
-end
-
-function grid_reset!(grid::SparseGrid{T}) where {T}
+function swap_states!(grid::SparseGrid)
     n_missed = missed_count(grid.map_write)
     n_missed > 0 && @warn "SparseGrid: $n_missed lost P2G writes / particles. Either a particle moved " *
                           "more than $ACTIVATION_MARGIN cell(s) in one step, or it left the " *
@@ -354,43 +283,25 @@ function grid_reset!(grid::SparseGrid{T}) where {T}
     grid.n_active_read, grid.n_active_write = grid.n_active_write, grid.n_active_read
 
     # Clear the new write grid. Only the tiles that were in use contain data.
-    used  = 1:grid.n_active_write
-    state = grid.state_write
-    for field in (state.mass, state.momentum.x, state.momentum.y, state.momentum.z, state.force.x, state.force.y, state.force.z, state.e_mix)
-        fill!(view(field, :, used), zero(T))
-    end
+    clear_write_state!(grid)
     clear!(grid.map_write)
     grid.n_active_write = 0
     return nothing
 end
 
-"""Columns of the sparse tile pool that currently hold write data."""
-@inline active_view(grid::SparseGrid, field) = view(field, :, 1:grid.n_active_write)
+"""
+    grid_reset!(grid::SparseGrid, particle_sets, spline, selected = all_sets(particle_sets))
 
-function grid_kick!(grid::SparseGrid, dt_kick)
-    state = grid.state_write
-    n_active = grid.n_active_write
-    n_active == 0 && return nothing
-    
-    backend = KernelAbstractions.get_backend(state.mass)
-    kernel = sparse_grid_kick_kernel!(backend)
-
-    kernel(
-        state.momentum.x, state.momentum.y, state.momentum.z,
-        state.force.x, state.force.y, state.force.z, dt_kick;
-        ndrange=(TILE_VOLUME, n_active)
-    )
-    KernelAbstractions.synchronize(backend)
+Swap read <-> write, clear the new write state and activate the tiles that
+the next G2P2G step can write to (from the current positions of the
+`selected` particle sets).
+"""
+function grid_reset!(grid::SparseGrid, particle_sets, spline, selected = all_sets(particle_sets))
+    swap_states!(grid)
+    activate_tiles!(grid, particle_sets, spline, selected)
     return nothing
 end
 
-@kernel function sparse_grid_kick_kernel!(p_x, p_y, p_z, f_x, f_y, f_z, dt_kick)
-    l, t = @index(Global, NTuple)
-
-    p_x[l, t] += f_x[l, t] * dt_kick
-    p_y[l, t] += f_y[l, t] * dt_kick
-    p_z[l, t] += f_z[l, t] * dt_kick
-end
 
 # ---------------------------------------------------------------------------- #
 #                      Conversion to DenseGrid (export, tests)                 #
@@ -400,10 +311,9 @@ end
 
 Copies both grid states into a DenseGrid. Inactive tiles become zero.
 
-- `BoxDomain`:  the dense grid covers exactly the box, its origin is the
-                position of node `domain.lo`.
-- `OpenDomain`: the dense grid covers the bounding box of all active tiles
-                (of both states), its origin is shifted accordingly.
+- bounded grid:  the dense grid covers exactly its nodes 1..N (same origin).
+- open grid:     the dense grid covers the bounding box of all active tiles
+                 (of both states), its origin is shifted accordingly.
 
 Meant for export and debugging, not for every time step.
 Refuses to allocate more than `max_nodes` nodes (per state), since with an
@@ -413,7 +323,7 @@ function to_dense(grid::SparseGrid{T}; max_nodes::Int=200_000_000) where {T}
     keys_read  = Array(view(grid.map_read.tile_keys,  1:grid.n_active_read))
     keys_write = Array(view(grid.map_write.tile_keys, 1:grid.n_active_write))
 
-    lo, hi = _dense_node_box(grid.domain, vcat(keys_read, keys_write))
+    lo, hi = _dense_node_box(grid.nodes, vcat(keys_read, keys_write))
     N      = hi .- lo .+ 1
     prod(N) <= max_nodes || error("to_dense: bounding box of $(Tuple(N)) = $(prod(N)) nodes exceeds " *
                                   "max_nodes = $max_nodes. Pass a larger max_nodes if this is intended.")
@@ -422,12 +332,12 @@ function to_dense(grid::SparseGrid{T}; max_nodes::Int=200_000_000) where {T}
 
     state_read  = _to_dense_state(grid.state_read,  keys_read,  lo, N)
     state_write = _to_dense_state(grid.state_write, keys_write, lo, N)
-    return DenseGrid(state_read, state_write, grid.padding, origin, grid.inv_dx)
+    return DenseGrid(state_read, state_write, grid.domain, origin, grid.inv_dx)
 end
 
-_dense_node_box(d::BoxDomain, keys) = (d.lo, d.hi)
+_dense_node_box(b::IndexBox, keys) = (b.lo, b.hi)
 
-function _dense_node_box(::OpenDomain, keys)
+function _dense_node_box(::Nothing, keys)
     isempty(keys) && return SVector(1, 1, 1), SVector(1, 1, 1)
     tmin = SVector(tile_coords(first(keys)))
     tmax = tmin
@@ -440,24 +350,14 @@ end
 
 function _to_dense_state(state, tile_keys, lo::SVector{3, Int}, N::SVector{3, Int})
     T     = eltype(state.mass)
-    dense = _allocate_grid_state(CPU(), T, N)
-    mass       = Array(state.mass)
-    px, py, pz = Array(state.momentum.x), Array(state.momentum.y), Array(state.momentum.z)
-    fx, fy, fz = Array(state.force.x), Array(state.force.y), Array(state.force.z)
-    em         = Array(state.e_mix)
+    dense = _allocate_grid_state(CPU(), T, Tuple(N))
+    src   = map(Array, node_arrays(state))
+    dst   = node_arrays(dense)
     for t in eachindex(tile_keys), l in 1:TILE_VOLUME
         i, j, k = node_index(tile_keys[t], l)
         a, b, c = i - lo[1] + 1, j - lo[2] + 1, k - lo[3] + 1      # dense indices
         ((1 <= a <= N[1]) & (1 <= b <= N[2]) & (1 <= c <= N[3])) || continue   # tile may stick out of the box
-
-        dense.mass[a, b, c]       = mass[l, t]
-        dense.momentum.x[a, b, c] = px[l, t]
-        dense.momentum.y[a, b, c] = py[l, t]
-        dense.momentum.z[a, b, c] = pz[l, t]
-        dense.force.x[a, b, c] = fx[l, t]
-        dense.force.y[a, b, c] = fy[l, t]
-        dense.force.z[a, b, c] = fz[l, t]
-        dense.e_mix[a, b, c]   = em[l, t]
+        foreach((d, s) -> d[a, b, c] = s[l, t], dst, src)
     end
     return dense
 end

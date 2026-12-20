@@ -15,27 +15,27 @@ function add_solver_benchmarks!(
     grp = suite["solver"] = BenchmarkGroup()
 
     mat_simple = NeoHookean(ρ=T(1000.0), E=T(1e6), ν=T(0.3))
-    mat_solid  = Basalt(T; eos=:tillotson, elasticity=:hypoelastic, viscosity=BulkViscosity{T}())
+    mat_solid  = Basalt(T; eos=TillotsonEOS, elasticity=HypoElasticity, viscosity=BulkViscosity{T}())
     gravity    = ConstantGravity(SVector{3, T}(0.0, -9.81, 0.0))
     noslip     = NoSlipBoundary()
 
     grid_configs = (
-        # label              grid type   domain        boundary condition
-        ("DenseGrid",        DenseGrid,  AutoDomain(), noslip),
-        ("SparseGrid_Open",  SparseGrid, OpenDomain(), NullBoundaryCondition()),
-        ("SparseGrid_Box",   SparseGrid, FittedBox(),  noslip),
+        # label              grid type   bounded  boundary condition
+        ("DenseGrid",        DenseGrid,  true,    noslip),
+        ("SparseGrid_Open",  SparseGrid, false,   NullBoundaryCondition()),
+        ("SparseGrid_Box",   SparseGrid, true,    noslip),
     )
     materials = (("NeoHookean", mat_simple), ("Basalt_Tillotson", mat_solid))
 
     for n_target in particle_counts
         sub = grp["N_$(n_target)"] = BenchmarkGroup()
 
-        for (grid_label, grid_type, domain, bc) in grid_configs, (mat_label, mat) in materials
+        for (grid_label, grid_type, bounded, bc) in grid_configs, (mat_label, mat) in materials
             model, _ = build_benchmark_model(
                 n_target, backend;
                 T=T,
                 grid_type=grid_type,
-                domain=domain,
+                bounded=bounded,
                 material=mat,
                 boundary_condition=bc,
                 external_force=gravity,

@@ -6,7 +6,7 @@
 #                pairs and light fields untouched; order independent; heat by
 #                mass share, Galilean invariant (Float32); friction per pair kind
 #   masks        2 bits per stencil node
-#   setup        K fields per group, invalid input
+#   setup        K fields per body (contact group), invalid input
 #   kernels      type stable, allocation free for every kind of field mask
 #   simulation   stage 1 conserves and DenseGrid ≡ SparseGrid; a narrow crack
 #                only separates with the crack side field (stage 2b); dust and
@@ -25,16 +25,17 @@ soft_breakable() = SolidMaterial(; eos = MurnaghanEOS{Float64}(ρ0 = 1000.0, K0 
                                  damage = GradyKipp95Damage{Float64}(E = 1.3e7, m = 9.0, k = 1e-10), ρ = 1000.0)
 
 """
-Bar of two welded halves (one contact group) pulled apart with ±v; the particles
-within w/2 of x = 0 are completely damaged (narrow crack, half a cell).
+Bar of two welded halves (one body of two parts, one contact group) pulled apart
+with ±v (velocity field); the particles within w/2 of x = 0 are completely
+damaged (narrow crack, half a cell).
 """
 function cracked_bar(contact; grid_type = DenseGrid, v = 5.0, w = 0.006, dx = 0.01)
-    half(x) = RectangularPrism{Float64}(width = 0.1, height = 0.04, depth = 0.04, center = V3(x, 0, 0))
-    bodies  = (Body(half(-0.05), V3(-v, 0, 0), zero(V3), soft_breakable()),
-               Body(half(0.05),  V3(v, 0, 0),  zero(V3), soft_breakable()))
+    half(x) = RectangularPrism(width = 0.1, height = 0.04, depth = 0.04, center = V3(x, 0, 0))
+    bar     = Body(Part(half(-0.05), soft_breakable()), Part(half(0.05), soft_breakable());
+                   velocity = x -> V3(x[1] < 0 ? -v : v, 0, 0))
     setup   = SimulationSetup(dx = dx, t_max = 1.0, grid_type = grid_type, contact = contact,
-                              contact_groups = (1, 1), padding = 3, buffer_width = SVector(4, 4, 4))
-    model   = build_mpm_model(bodies, setup)
+                              domain = default_domain(grid_type, BoxDomain((-0.15, -0.07, -0.07), (0.15, 0.07, 0.07))))
+    model   = build_mpm_model((bar,), setup)
     for ps in model.particle_sets
         st = ps.particles.mat_state
         for i in eachindex(st)
@@ -204,7 +205,7 @@ end
     c      = FractureContact(μ_body = 0.3, split = false, dust = false, min_frac = 0)
     models = (dense = colliding_blocks(; contact = c),
               open  = colliding_blocks(; contact = c, grid_type = SparseGrid),
-              box   = colliding_blocks(; contact = c, grid_type = SparseGrid, domain = FittedBox()))
+              box   = colliding_blocks(; contact = c, grid_type = SparseGrid, domain = BLOCKS_BOX))
     tot0   = map(m -> grid_totals(m.grid), models)
     P_ref  = sum(ps -> sum(ps.particles.mass), models.dense.particle_sets) * 1.0
     dev    = map(_ -> (M = 0.0, P = 0.0, L = 0.0), models)

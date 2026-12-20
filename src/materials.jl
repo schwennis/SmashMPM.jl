@@ -88,6 +88,7 @@ include("materials/solid_material.jl")
 # ---------------------------------------------------------------------------- #
 #                               Material Configs                               #
 # ---------------------------------------------------------------------------- #
+include("materials/material_configs/presets.jl")
 include("materials/material_configs/iron.jl")
 include("materials/material_configs/basalt.jl")
 include("materials/material_configs/aluminum.jl")

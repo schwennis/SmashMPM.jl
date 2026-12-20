@@ -73,7 +73,7 @@ end
 #                           Allocation Expectations                            #
 # ---------------------------------------------------------------------------- #
 # Benchmarks that must not allocate are marked with a tag on their parent group:
-#   expect_no_allocs!(grp, "grid_reset!")
+#   expect_no_allocs!(grp, "swap_states!")
 # The tags survive `run`, `save` and `load`, so the result tables can color the
 # allocation column:
 #   green       0 allocations, as required
@@ -132,41 +132,37 @@ function _populate_active_write!(grid::SparseGrid{T}) where {T}
     return grid
 end
 
+"""Box around the benchmark sphere of radius `R`, `cells` free cells on every side."""
+benchmark_box(R, dx, cells) = BoxDomain(fill(-R - cells * dx, 3), fill(R + cells * dx, 3))
+
 """
-    make_populated_sparse_grid(n_target, backend; T=Float32, domain_type=:box, padding=2)
-        -> (grid, particle_sets, spline, N)
+    make_populated_sparse_grid(n_target, backend; T=Float32, bounded=true)
+        -> (grid, particle_sets, spline)
 
 Build a `SparseGrid` around a sphere of about `n_target` particles. The tiles of
-both states are activated and filled with constant values. `domain_type` is
-`:box` (BoxDomain of N nodes) or `:open` (OpenDomain).
+both states are activated and filled with constant values. `bounded = true`: a
+BoxDomain two cells around the sphere (walls possible), otherwise an OpenDomain.
 """
 function make_populated_sparse_grid(
     n_target::Int,
     backend::Backend;
     T::Type{<:AbstractFloat}=Float32,
-    domain_type::Symbol=:box,
-    padding::Int=2,
+    bounded::Bool=true,
 )
-    domain_type in (:box, :open) || error("Unknown domain_type :$domain_type, use :box or :open")
-
     R       = T(0.5)
     ppc_1d  = 2
     spacing = T((T(4 / 3 * π) * R^3 / n_target)^(1 / 3))
     dx      = spacing * ppc_1d
 
-    shape = Sphere{T}(radius=R, center=zero(SVector{3, T}))
-    pos_cpu, _, _, _ = generate_particles(shape, spacing, T(1000.0), zero(SVector{3, T}))
+    pos_cpu = generate_particles(Sphere(radius=R), spacing)
 
     # Same grid geometry as in build_mpm_model
-    min_c, max_c = SmashMPM.bounding_box(pos_cpu)
-    N      = SVector{3, Int}(ceil.(Int, (max_c - min_c .+ spacing) ./ dx)) .+ 2 * padding
-    origin = min_c .- padding * dx .- T(0.5) * spacing
-
-    domain    = domain_type === :box ? BoxDomain(N) : OpenDomain()
+    domain    = bounded ? benchmark_box(R, dx, 2) : OpenDomain()
     spline    = QuadraticSpline()
-    n_tiles   = SmashMPM.count_tiles(pos_cpu, dx, origin, spline; domain)
+    origin, N = SmashMPM.grid_nodes(SmashMPM.domain_to(T, domain), dx, SmashMPM.bounding_box(pos_cpu)..., spline)
+    n_tiles   = SmashMPM.count_tiles(pos_cpu, dx, origin, spline, SmashMPM.index_box(N))
     max_tiles = max(64, cld(5 * n_tiles, 4))        # 25 % headroom, as in build_mpm_model
-    grid      = SparseGrid(dx, origin; domain, padding, backend, max_tiles)
+    grid      = SparseGrid(dx, origin, N, domain; backend, max_tiles)
 
     # Minimal particle set, activate_tiles! only reads p_set.particles.pos
     pos_sa = StructArray{SVector{3, T}}((
@@ -183,7 +179,7 @@ function make_populated_sparse_grid(
     _populate_active_write!(grid)
 
     KernelAbstractions.synchronize(backend)
-    return grid, particle_sets, spline, N
+    return grid, particle_sets, spline
 end
 
 """Clear the tile activation of the write state (setup for `activate_tiles!` benchmarks)."""
@@ -199,18 +195,19 @@ end
 #                               Model Factories                                #
 # ---------------------------------------------------------------------------- #
 """
-    build_benchmark_model(n_target, backend; T=Float32, grid_type=DenseGrid, domain=AutoDomain(),
+    build_benchmark_model(n_target, backend; T=Float32, grid_type=DenseGrid, bounded=(grid_type <: DenseGrid),
                           material=NeoHookean(...), boundary_condition=NullBoundaryCondition(),
                           external_force=NoExternalForce()) -> (model, setup)
 
 Build a complete `MPMModel` of a rotating sphere with about `n_target` particles.
+`bounded = true`: a BoxDomain five cells around the sphere, otherwise an OpenDomain.
 """
 function build_benchmark_model(
     n_target::Int,
     backend::Backend;
     T::Type{<:AbstractFloat}=Float32,
     grid_type::Type{<:AbstractGrid}=DenseGrid,
-    domain=AutoDomain(),
+    bounded::Bool=(grid_type <: DenseGrid),
     material=NeoHookean(ρ=T(1000.0), E=T(1e6), ν=T(0.3)),
     boundary_condition=NullBoundaryCondition(),
     external_force=NoExternalForce(),
@@ -220,18 +217,13 @@ function build_benchmark_model(
     spacing = T((T(4 / 3 * π) * R^3 / n_target)^(1 / 3))
     dx      = spacing * ppc_1d
 
-    shape = Sphere{T}(radius=R, center=zero(SVector{3, T}))
-    v0    = SVector{3, T}(0.5, -0.5, 0.0)
-    omega = SVector{3, T}(0.0, 0.0, 1.0)
-    body  = Body(shape, v0, omega, material)
+    body  = Body(Part(Sphere(radius=R), material); velocity=(0.5, -0.5, 0.0), angular_velocity=(0.0, 0.0, 1.0))
 
     setup = SimulationSetup(
         dx=dx,
         grid_type=grid_type,
-        domain=domain,
+        domain=bounded ? benchmark_box(R, dx, 5) : OpenDomain(),
         t_max=T(1e6),                           # prevents dt -> 0 after many benchmark iterations
-        padding=3,
-        buffer_width=SVector{3, Int}(4, 4, 4),
         ppc_1d=ppc_1d,
         cfl_number=T(0.4),
         dt_max=T(1e-5),

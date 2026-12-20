@@ -4,11 +4,11 @@ gravity(G, grid; kwargs...) = SmashMPM.init_external_force(FFTSelfGravity(G; kwa
 function sphere_pair(; grid_type = SparseGrid, contact = NoContact(), v = 0.0, coarsening = 2,
                        G = 1e-2, T = Float64)
     bodies = map((-1, 1)) do side
-        shape = Sphere{T}(radius = T(0.2), center = SVector{3, T}(side * T(0.3), 0, 0))
-        Body(shape, SVector{3, T}(side * T(v), 0, 0), zero(SVector{3, T}),
-             NeoHookean(ρ = T(1000), E = T(1e6), ν = T(0.3)))
+        shape = Sphere(radius = T(0.2), center = SVector{3, T}(side * T(0.3), 0, 0))
+        Body(Part(shape, NeoHookean(ρ = T(1000), E = T(1e6), ν = T(0.3))); velocity = SVector{3, T}(side * T(v), 0, 0))
     end
-    setup = SimulationSetup(dx = T(0.1), t_max = T(100), dt_max = T(1e-3), padding = 4,
+    setup = SimulationSetup(dx = T(0.1), t_max = T(100), dt_max = T(1e-3),
+                            domain = default_domain(grid_type, BoxDomain((-0.7, -0.4, -0.4), (0.7, 0.4, 0.4))),
                             grid_type = grid_type, contact = contact,
                             external_force = FFTSelfGravity(G; coarsening))
     return build_mpm_model(bodies, setup)
@@ -19,7 +19,7 @@ momentum_x(model) = sum(set -> sum(set.particles.mass .* set.particles.pos.x), m
 
 @testset "potential against direct summation (coarsening = 1)" begin
     G, dx = 2.0, 0.5
-    grid = DenseGrid(dx, SVector(6, 5, 4), zero(V3))
+    grid = DenseGrid(dx, zero(V3), SVector(6, 5, 4), padded_box(zero(V3), dx, SVector(6, 5, 4), 0))
     mass = grid.state_write.mass
     rand!(Xoshiro(1), mass)
     force = gravity(G, grid; coarsening = 1)
@@ -31,7 +31,7 @@ momentum_x(model) = sum(set -> sum(set.particles.mass .* set.particles.pos.x), m
 end
 
 @testset "no net force (coarsening = $c)" for c in 1:4
-    grid = DenseGrid(0.1, SVector(17, 11, 9), zero(V3))
+    grid = DenseGrid(0.1, zero(V3), SVector(17, 11, 9), padded_box(zero(V3), 0.1, SVector(17, 11, 9), 0))
     rand!(Xoshiro(1), grid.state_write.mass)
     apply_external_forces!(gravity(1.0, grid; coarsening = c), grid, 0.0)
 
@@ -40,7 +40,7 @@ end
 end
 
 @testset "two point masses (coarsening = $c, T = $T)" for c in (2, 4), T in (Float32, Float64)
-    grid = DenseGrid(one(T), SVector(64, 9, 9), zero(SVector{3, T}))
+    grid = DenseGrid(one(T), zero(SVector{3, T}), SVector(64, 9, 9), padded_box(zero(SVector{3, T}), one(T), SVector(64, 9, 9), 0))
     grid.state_write.mass[6, 5, 5]  = 1
     grid.state_write.mass[55, 5, 5] = 3
     apply_external_forces!(gravity(one(T), grid; coarsening = c), grid, zero(T))
@@ -72,6 +72,6 @@ end
 end
 
 @testset "max_nodes" begin
-    grid = DenseGrid(0.1, SVector(32, 32, 32), zero(V3))
+    grid = DenseGrid(0.1, zero(V3), SVector(32, 32, 32), padded_box(zero(V3), 0.1, SVector(32, 32, 32), 0))
     @test_throws ErrorException apply_external_forces!(gravity(1.0, grid; max_nodes = 1000), grid, 0.0)
 end

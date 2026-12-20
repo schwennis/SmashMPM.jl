@@ -1,27 +1,31 @@
 """
-    Aluminum(::Type{T}=Float64; eos=:tillotson, elasticity=:hypoelastic, damage=:no_damage,
-             plasticity=NullPlasticity(), viscosity=NoViscosity())
+    Aluminum(::Type{T}=Float64; eos=TillotsonEOS, elasticity=HypoElasticity, damage=NoDamage,
+             plasticity=NullPlasticity, viscosity=NoViscosity())
 
-Aluminum with selectable EoS, elasticity and damage (symbols, parameters provided).
-`damage` also accepts a ready-made instance. Plasticity and artificial viscosity are
-passed as ready-made instances, e.g. `plasticity = J2Plasticity(; σ_y0 = 2.76e8, H = 6.8e8)`.
+Aluminum. Every component is either a constructor (the preset of aluminum
+below) or a ready-made instance (see `component`), e.g.
+`plasticity = J2Plasticity(; σ_y0 = 2.76e8, H = 6.8e8)`.
+
+- `eos`: `TillotsonEOS`.
+- `elasticity`: `HypoElasticity`, `HyperElasticity` (μ = 26 GPa).
+- `damage`: `NoDamage`, `GradyKipp95Damage` (all flaws explicit, Benz & Asphaug 1995),
+  `GradyKipp94Damage` (one explicit flaw per particle, Benz & Asphaug 1994).
+- `plasticity`: `NullPlasticity` or an instance.
+- `viscosity`: an `AbstractArtificialViscosity` instance.
 """
 function Aluminum(
     ::Type{T} = Float64;
-    eos::Symbol = :tillotson,
-    elasticity::Symbol = :hypoelastic,
-    damage::Union{Symbol, AbstractDamage} = :no_damage,
-    plasticity::AbstractPlasticity = NullPlasticity(),
+    eos = TillotsonEOS,
+    elasticity = HypoElasticity,
+    damage = NoDamage,
+    plasticity = NullPlasticity,
     viscosity::AbstractArtificialViscosity = NoViscosity(),
 ) where {T<:AbstractFloat}
 
     ρ_ref = T(2700.0)   # kg/m^3
 
-    # ---------------------------------------------------------------------------- #
-    #                               Equation of State                              #
-    # ---------------------------------------------------------------------------- #
-    eos_inst = if eos === :tillotson
-        TillotsonEOS{T}(
+    eos_inst = component(eos, AbstractEquationOfState, "Aluminum eos",
+        TillotsonEOS => () -> TillotsonEOS{T}(
             ρ0 = ρ_ref,
             A = T(75.2e9),
             B = T(65.0e9),
@@ -33,38 +37,22 @@ function Aluminum(
             a = T(0.5),
             b = T(1.63),
             ρiv = zero(T)
-        )
-    else
-        error("Unknown EoS for aluminum: :$eos")
-    end
+        ))
 
-    # ---------------------------------------------------------------------------- #
-    #                                  Elasticity                                  #
-    # ---------------------------------------------------------------------------- #
     μ = T(26e9)
-    el_inst = if elasticity === :hyperelastic
-        HyperElasticity{T}(μ)
-    elseif elasticity === :hypoelastic
-        HypoElasticity{T}(μ)
-    else
-        error("Unknown elasticity model for aluminum: :$elasticity")
-    end
+    el_inst = component(elasticity, AbstractElasticity, "Aluminum elasticity",
+        HyperElasticity => () -> HyperElasticity{T}(μ),
+        HypoElasticity  => () -> HypoElasticity{T}(μ))
 
-    # ---------------------------------------------------------------------------- #
-    #                                    Damage                                    #
-    # ---------------------------------------------------------------------------- #
-    damage_inst = if damage isa AbstractDamage
-        damage
-    elseif damage === :grady_kipp95       # all flaws explicit (Benz & Asphaug 1995)
-        GradyKipp95Damage{T}(E = T(69.0e9), m = 9.0, k = 1.3e27)   # σ_t = 310 MPa at V_ref = 1 cm^3
-    elseif damage === :grady_kipp94       # one explicit flaw per particle (Benz & Asphaug 1994)
-        GradyKipp94Damage{T}(E = T(69.0e9), m = 9.0, k = 1.3e27)
-    elseif damage === :no_damage
-        NoDamage()
-    else
-        error("Unknown damage model for aluminum: :$damage")
-    end
+    # σ_t = 310 MPa at V_ref = 1 cm^3
+    damage_inst = damage_component(damage, "Aluminum damage",
+        GradyKipp95Damage => () -> GradyKipp95Damage{T}(E = T(69.0e9), m = 9.0, k = 1.3e27),
+        GradyKipp94Damage => () -> GradyKipp94Damage{T}(E = T(69.0e9), m = 9.0, k = 1.3e27),
+        NoDamage          => () -> NoDamage())
+
+    pl_inst = component(plasticity, AbstractPlasticity, "Aluminum plasticity",
+        NullPlasticity => () -> NullPlasticity())
 
     return SolidMaterial(; eos = eos_inst, elasticity = el_inst,
-                         plasticity, damage = damage_inst, viscosity, ρ = ρ_ref)
+                         plasticity = pl_inst, damage = damage_inst, viscosity, ρ = ρ_ref)
 end

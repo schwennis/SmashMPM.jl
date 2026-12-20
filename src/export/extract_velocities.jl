@@ -1,7 +1,7 @@
 # Interpolate nodal velocities to particles on the CPU
 # One implementation for all grid types via the grid access interface
-# (src/grids/grid_access.jl). Nodes in inactive tiles (or outside the grid / a
-# BoxDomain) carry no mass and are skipped.
+# (src/grids/grid_access.jl). Nodes in inactive tiles (or outside a bounded
+# grid) carry no mass and are skipped.
 using Base.Threads
 function extract_velocities(grid::AbstractGrid, particle_set::SoAParticleSet, spline::AbstractShapeFunction)
     return _extract_velocities(read_access(grid), grid, particle_set, spline)

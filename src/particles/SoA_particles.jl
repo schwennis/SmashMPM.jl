@@ -1,11 +1,15 @@
 # ---------------------------------------------------------------------------- #
 #                               SoA Particle Set                               #
 # ---------------------------------------------------------------------------- #
+
 mutable struct SoAParticleSet{MatType<:AbstractMaterial, SA<:StructArray}<:AbstractParticleSet
-    particles::SA              # StructArray{Particle{T,MaterialState}}
-    particles_buffer::SA       # Buffer for fast swapping of points (StructArray{Particle{T,MaterialState}})
+    particles::SA                          # StructArray{Particle{T,MaterialState}}
+    particles_buffer::Union{SA, Nothing}   # same size, target of a reordering (e.g. sorting); nothing: off
     material::MatType
 end
+
+"""True if the particle set has a reorder buffer (`SimulationSetup(particle_buffer = true)`)."""
+has_buffer(ps::SoAParticleSet) = !isnothing(ps.particles_buffer)
 
 
 
@@ -49,15 +53,14 @@ function _allocate_soa(backend, particle_vector::Vector{Particle{T,MS}}) where {
     ))
 end
 
-function SoAParticleSet(particle_vector::Vector{Particle{T,MS}},
-                         material::MaterialType,
-                         backend=CPU()) where {T, MS, MaterialType<:AbstractMaterial}
-    SoA        = _allocate_soa(backend, particle_vector)
-    SoA_buffer = _allocate_soa(backend, particle_vector)
-    return SoAParticleSet{MaterialType, typeof(SoA)}(SoA, SoA_buffer, material)
-end
+"""
+    SoAParticleSet(particle_vector, material, backend; buffer = false)
 
-
-function get_particle_index(soa::SoAParticleSet, p_idx::Int)
-    return p_idx
+Particle set of one material: the particles as a StructArray on the backend.
+`buffer = true` adds a buffer of the same size for reordering (e.g. sorting);
+without it `particles_buffer` is `nothing` and needs no memory.
+"""
+function SoAParticleSet(particle_vector::Vector{<:Particle}, material::AbstractMaterial, backend; buffer::Bool = false)
+    particles = _allocate_soa(backend, particle_vector)
+    return SoAParticleSet(particles, buffer ? _allocate_soa(backend, particle_vector) : nothing, material)
 end

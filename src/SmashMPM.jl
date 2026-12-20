@@ -29,7 +29,7 @@ export AbstractEquationOfState, AbstractPorosity, AbstractElasticity # component
 export AbstractPlasticity, AbstractDamage, AbstractArtificialViscosity
 export init_state, init_states
 export update_eos
-export PolytropicEoS, PolytropicState
+export PolytropicEOS, PolytropicState
 export MurnaghanEOS, MurnaghanState                                 # Murnaghan EOS
 export TillotsonEOS, TillotsonState                                 # Tillotson EOS
 export HypoElasticity, HyperElasticity     # Hypoelastic strength model
@@ -59,7 +59,8 @@ export AbstractParticleSet, Particle, SoAParticleSet
 
 include("grid.jl")
 export AbstractGrid, DenseGrid, GridNode
-export SparseGrid, AbstractDomain, OpenDomain, BoxDomain, TileHashMap
+export SparseGrid, TileHashMap
+export AbstractDomain, OpenDomain, BoxDomain
 export MultiFieldGrid
 export activate_tiles!, to_dense
 export grid_reset!
@@ -69,7 +70,7 @@ export AbstractBoundaryCondition, NullBoundaryCondition, NoSlipBoundary
 export apply_boundary_condition!
 
 include("external_forces.jl")
-export AbstractExternalForce, NoExternalForce, ConstantGravity, RadialInvSquareForceField, VectorFieldForce
+export AbstractExternalForce, NoExternalForce, ConstantGravity, AccelerationField
 export FFTSelfGravity
 export apply_external_forces!
 
@@ -80,8 +81,11 @@ export fracture_field_usage
 export apply_contact!, ContactStage, BeforeKick, AfterKick
 
 include("setup/geometry.jl")
-export AbstractShape, Sphere, Cylinder, RectangularPrism
+include("setup/mesh.jl")
+include("setup/bodies.jl")
+export AbstractShape, Sphere, Cylinder, RectangularPrism, TriangleMesh
 export generate_particles
+export Part, Body
 
 include("mpm_model.jl")
 export MPMModel
@@ -92,11 +96,10 @@ include("export/extract_velocities.jl")
 include("export/exporter.jl")
 include("export/hdf5_exporter.jl")
 include("export/extract_particle_fields.jl")
-export AbstractExporter, HDF5Exporter, write_output
+export AbstractExporter, NoExporter, HDF5Exporter, JLD2Exporter, write_output
 
 include("setup/build_sim.jl")
-export AbstractBody, Body, SimulationSetup, build_mpm_model
-export AutoDomain, FittedBox
+export SimulationSetup, build_mpm_model
 
 include("solver.jl")
 export g2p2g!, courant_timestep, energy_budget

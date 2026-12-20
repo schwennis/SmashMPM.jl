@@ -429,8 +429,8 @@ end
     @test st.eps_v ≈ 0.2 * Δλ
 
     # Basalt preset (miluphcuda example config), both precisions
-    @test Basalt(Float32; plasticity = :collins).plasticity.strength isa CollinsStrength{Float32}
-    @test_throws ErrorException Basalt(Float64; plasticity = :mohr_coulomb)
+    @test Basalt(Float32; plasticity = CollinsPlasticity).plasticity.strength isa CollinsStrength{Float32}
+    @test_throws ArgumentError Basalt(Float64; plasticity = J2Plasticity)       # no basalt preset
 
     # Negative-pressure cap: independent transcription of the block after y = min(y, y_i)
     # in miluphcuda src/plasticity.cu (p_t = max(cohesion_damaged, tensile_pressure_limit))
@@ -686,10 +686,10 @@ end
     @test S.damage_variable(st_lag) == 0.9 && S.strength_damage(st_lag) == 0.3
 
     # presets
-    @test Basalt(Float32; damage = :grady_kipp94).damage isa GradyKipp94Damage{Float32}
-    @test Basalt(Float64; damage = :grady_kipp94_shear).damage.tensile isa GradyKipp94Damage{Float64}
-    @test Iron(Float64; damage = :grady_kipp94).damage isa GradyKipp94Damage{Float64}
-    @test Aluminum(Float64; damage = :grady_kipp94).damage isa GradyKipp94Damage{Float64}
+    @test Basalt(Float32; damage = GradyKipp94Damage).damage isa GradyKipp94Damage{Float32}
+    @test Basalt(Float64; damage = (GradyKipp94Damage, ShearDamage)).damage.tensile isa GradyKipp94Damage{Float64}
+    @test Iron(Float64; damage = GradyKipp94Damage).damage isa GradyKipp94Damage{Float64}
+    @test Aluminum(Float64; damage = GradyKipp94Damage).damage isa GradyKipp94Damage{Float64}
 end
 
 @testset "Bulk viscosity" begin
@@ -799,7 +799,7 @@ with_damage(st, D) = SolidMaterialState(c = st.c, e = st.e, eos_state = st.eos_s
     @test st.e ≈ 0.5 * p * (1 - J) / mat.ρ rtol = 1e-10      # trapezoidal volume work ½(p_n + p) ΔV
 
     # σ = s - (p + q) I with deviator, EoS and viscosity
-    mat = Basalt(Float64; eos = :tillotson, elasticity = :hypoelastic, damage = :no_damage,
+    mat = Basalt(Float64; eos = TillotsonEOS, elasticity = HypoElasticity, damage = NoDamage,
                  viscosity = BulkViscosity())
     st0 = initial_material_state(mat)
     C   = @SMatrix [-100.0 10.0 0.0; 10.0 -100.0 0.0; 0.0 0.0 -100.0]
@@ -814,13 +814,15 @@ with_damage(st, D) = SolidMaterialState(c = st.c, e = st.e, eos_state = st.eos_s
     @test st2.e == st1.e && st2.elastic_state == st1.elastic_state
 
     # material configurations: every option builds in both precisions, typos fail early
-    configs = Iterators.product((Float32, Float64), (:tillotson, :murnaghan), (:hypoelastic, :hyperelastic))
+    configs = Iterators.product((Float32, Float64), (TillotsonEOS, MurnaghanEOS), (HypoElasticity, HyperElasticity))
     @test all(configs) do (T, eos, el)
-        Iron(T; eos, elasticity = el, damage = :grady_kipp95) isa SolidMaterial{T} &&
+        Iron(T; eos, elasticity = el, damage = GradyKipp95Damage) isa SolidMaterial{T} &&
             Basalt(T; eos, elasticity = el) isa SolidMaterial{T}
     end
-    @test_throws ErrorException Iron(Float64; eos = :ideal_gas)
-    @test_throws ErrorException Basalt(Float64; elasticity = :plastic)
+    @test_throws ArgumentError Iron(Float64; eos = PolytropicEOS)          # no iron preset
+    @test_throws ArgumentError Basalt(Float64; elasticity = NullPlasticity)  # not an elasticity
+    # a ready-made instance is used as it is
+    @test Basalt(Float64; eos = MurnaghanEOS{Float64}(2790.0, 1e10, 5.0, 0.9)).eos.K0 == 1e10
 end
 
 @testset "SolidMaterial: energy update" begin
@@ -881,7 +883,7 @@ end
     # the tensile stress, compression leaves it intact and identical to the undamaged material.
     # The point with the most flaws is driven (fastest growth, D = 1 well within 1 µs).
     n_p, V0 = 1000, 1e-6
-    intact = Basalt(Float64; damage = :no_damage)
+    intact = Basalt(Float64; damage = NoDamage)
     gk, states_gk = initial_material_states(Basalt(Float64), Xoshiro(3), n_p, n_p * V0)
     st_gk = argmax(st -> st.damage_state.n_flaws, states_gk)
     for (C, broken) in ((1e4 * I3, true), (-1e4 * I3, false))
@@ -899,8 +901,8 @@ end
     # J2 with hypoelasticity (iron, perfect plasticity): pure shear far beyond yield,
     # the stress stays on the yield surface and the plastic work becomes heat
     σ_Y   = 2.5e8
-    plast = Iron(Float64; eos = :tillotson, elasticity = :hypoelastic, plasticity = J2Plasticity(σ_y0 = σ_Y))
-    elast = Iron(Float64; eos = :tillotson, elasticity = :hypoelastic)
+    plast = Iron(Float64; eos = TillotsonEOS, elasticity = HypoElasticity, plasticity = J2Plasticity(σ_y0 = σ_Y))
+    elast = Iron(Float64; eos = TillotsonEOS, elasticity = HypoElasticity)
     shear(t) = 1e3 * @SMatrix [0.0 1.0 0.0; 1.0 0.0 0.0; 0.0 0.0 0.0]
     st_p, _, _, σ_p = drive(plast, initial_material_state(plast), shear, 1e-5, 100)
     st_e, _, _, σ_e = drive(elast, initial_material_state(elast), shear, 1e-5, 100)
@@ -917,8 +919,8 @@ end
     #   - the stress sits on the surface at the pressure of the EoS (elastic density ρ J_p)
     #   - dilatancy raises the pressure compared to qψ = 0, ε_v^p > 0
     #   - external work = internal energy + stored elastic energy (energy update unchanged)
-    lund  = Basalt(Float64; damage = :no_damage, plasticity = :lundborg)
-    lund0 = Basalt(Float64; damage = :no_damage,
+    lund  = Basalt(Float64; damage = NoDamage, plasticity = LundborgPlasticity)
+    lund0 = Basalt(Float64; damage = NoDamage,
                    plasticity = LundborgPlasticity(; Y0 = 90e6, Ym = 1.5e9, μi = 1.5, μd = 0.8, qψ = 0.0))
     cshear(t) = 1e4 * @SMatrix([0.0 1.0 0.0; 1.0 0.0 0.0; 0.0 0.0 0.0]) - 200.0 * I3
     st_l, F_l, work_l, σ_l = drive(lund, initial_material_state(lund), cshear, 1e-5, 400; V0)
@@ -964,7 +966,7 @@ end
     # have grown (D = 1) but whose stress has not yet responded (D_act = 0) still has the
     # intact strength; with D_act = 1 it is rubble. (Flawless state: the damage does not
     # evolve, so only the t_n value matters.)
-    lag_mat = Basalt(Float64; plasticity = :lundborg,
+    lag_mat = Basalt(Float64; plasticity = LundborgPlasticity,
                      damage = GradyKipp95Damage{Float64}(E = 53.1e9, m = 8.5, k = 3.0e39, lag = 0.5))
     with_gk(st, D, D_act) = remake_state(st; damage_state = S.GradyKipp95State(D, D_act, Int32(1), Int32(0)))
     st_i = initial_material_state(lag_mat)
@@ -1084,7 +1086,7 @@ end
     @test st2.c ≈ sqrt(S.reference_soundspeed(mat.eos)^2 + 4 * 2.31e10 / (3 * mat.ρ / 1.3^3))
 
     # Hot expanded gas keeps its own c_b if it exceeds c_0 (J > 1 no longer forces c_0)
-    nod = Basalt(Float64; damage = :no_damage)
+    nod = Basalt(Float64; damage = NoDamage)
     sth = with_energy(initial_material_state(nod), 2e8)
     _, st_h = material_model(nod, sth, cbrt(1.5) * I3, zero(M3), V0, m, 0.0, dx)
     c_hot = S.update_eos(nod.eos, sth.eos_state, nod.ρ / 1.5, st_h.e)[2]
@@ -1128,7 +1130,7 @@ end
     # raw Tillotson p ≈ -100 MPa lies below the tensile apex p_t ≈ -56 MPa (Y_i = 0), the
     # acting (1 - D) p ≈ -50 MPa above it (Y > 0). The small elastic shear must survive.
     V0, dx, dt = 1e-6, 1e-3, 1e-7
-    mat = Basalt(Float64; plasticity = :lundborg)
+    mat = Basalt(Float64; plasticity = LundborgPlasticity)
     st  = with_damage(initial_material_state(mat), 0.5)
     J   = 1 / (1 - 100e6 / mat.eos.A)
     C   = M3(0, 0, 0, 1e3, 0, 0, 0, 0, 0)                    # ∂v_x/∂y = 1e3 /s

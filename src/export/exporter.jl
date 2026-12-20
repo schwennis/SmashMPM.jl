@@ -1,8 +1,24 @@
+# ---------------------------------------------------------------------------- #
+#                                   Exporters                                  #
+# ---------------------------------------------------------------------------- #
+# An exporter writes the model every `interval` of simulation time (its field
+# `interval`); `solve!(model, exporter)` makes the export times stops of the time
+# stepping. Interface:
+#   write_output(exporter, model, step, time = model.t)
+#   export_interval(exporter)       (default: exporter.interval)
 abstract type AbstractExporter end
+
+"""Time between two outputs (0: no output)."""
+export_interval(exporter::AbstractExporter) = exporter.interval
+
+"""
+    NoExporter()
+
+No output (the default of `solve!`).
+"""
 struct NoExporter <: AbstractExporter end
-function write_output(exporter::NoExporter, model::MPMModel, step::Int, time::Real = model.t)
-    return nothing
-end
+export_interval(::NoExporter) = false        # type neutral 0
+write_output(::NoExporter, model::MPMModel, step::Int, time::Real = model.t) = nothing
 
 # ---------------------------------------------------------------------------- #
 #                        Device-to-Host Transfer Helpers                       #
@@ -48,8 +64,14 @@ end
 #                            JLD2 Snapshot Exporter                            #
 # ---------------------------------------------------------------------------- #
 
-@kwdef struct JLD2Exporter <: AbstractExporter
-    output_dir::String
+"""
+    JLD2Exporter(; interval, output_dir = "output", filename_prefix = "sim_")
+
+Snapshots of the whole model (on the CPU) as JLD2 files every `interval`.
+"""
+@kwdef struct JLD2Exporter{T} <: AbstractExporter
+    interval::T
+    output_dir::String = "output"
     filename_prefix::String = "sim_"
 end
 

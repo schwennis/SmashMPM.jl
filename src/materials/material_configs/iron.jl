@@ -1,27 +1,30 @@
 """
-    Iron(::Type{T}=Float64; eos=:tillotson, elasticity=:hypoelastic, damage=:no_damage,
-         plasticity=NullPlasticity(), viscosity=NoViscosity())
+    Iron(::Type{T}=Float64; eos=TillotsonEOS, elasticity=HypoElasticity, damage=NoDamage,
+         plasticity=NullPlasticity, viscosity=NoViscosity())
 
-Iron with selectable EoS, elasticity and damage (symbols, parameters provided).
-`damage` also accepts a ready-made instance. Plasticity and artificial viscosity are
-passed as ready-made instances, e.g. `plasticity = J2Plasticity(; σ_y0 = 2.5e8, H = 1.0e9)`.
+Iron. Every component is either a constructor (the preset of iron below) or a
+ready-made instance (see `component`), e.g. `plasticity = J2Plasticity(; σ_y0 = 2.5e8, H = 1.0e9)`.
+
+- `eos`: `TillotsonEOS`, `MurnaghanEOS`.
+- `elasticity`: `HypoElasticity`, `HyperElasticity` (μ = 105 GPa).
+- `damage`: `NoDamage`, `GradyKipp95Damage` (all flaws explicit, Benz & Asphaug 1995),
+  `GradyKipp94Damage` (one explicit flaw per particle, Benz & Asphaug 1994).
+- `plasticity`: `NullPlasticity` or an instance.
+- `viscosity`: an `AbstractArtificialViscosity` instance.
 """
 function Iron(
     ::Type{T} = Float64;
-    eos::Symbol = :tillotson,
-    elasticity::Symbol = :hypoelastic,
-    damage::Union{Symbol, AbstractDamage} = :no_damage,
-    plasticity::AbstractPlasticity = NullPlasticity(),
+    eos = TillotsonEOS,
+    elasticity = HypoElasticity,
+    damage = NoDamage,
+    plasticity = NullPlasticity,
     viscosity::AbstractArtificialViscosity = NoViscosity(),
 ) where {T<:AbstractFloat}
 
     ρ_ref = T(7874.0)   # kg/m^3
 
-    # ---------------------------------------------------------------------------- #
-    #                               Equation of State                              #
-    # ---------------------------------------------------------------------------- #
-    eos_inst = if eos === :tillotson
-        TillotsonEOS{T}(
+    eos_inst = component(eos, AbstractEquationOfState, "Iron eos",
+        TillotsonEOS => () -> TillotsonEOS{T}(
             ρ0 = ρ_ref,
             A = T(128.0e9),
             B = T(105.0e9),
@@ -33,40 +36,23 @@ function Iron(
             a = T(0.5),
             b = T(0.15),
             ρiv = zero(T)
-        )
-    elseif eos === :murnaghan
-        MurnaghanEOS{T}(ρ_ref, T(113.5e9), T(5.32), T(0.9))
-    else
-        error("Unknown EoS for iron: :$eos")
-    end
+        ),
+        MurnaghanEOS => () -> MurnaghanEOS{T}(ρ_ref, T(113.5e9), T(5.32), T(0.9)))
 
-    # ---------------------------------------------------------------------------- #
-    #                                  Elasticity                                  #
-    # ---------------------------------------------------------------------------- #
     μ = T(105e9)
-    el_inst = if elasticity === :hyperelastic
-        HyperElasticity{T}(μ)
-    elseif elasticity === :hypoelastic
-        HypoElasticity{T}(μ)
-    else
-        error("Unknown elasticity model for iron: :$elasticity")
-    end
+    el_inst = component(elasticity, AbstractElasticity, "Iron elasticity",
+        HyperElasticity => () -> HyperElasticity{T}(μ),
+        HypoElasticity  => () -> HypoElasticity{T}(μ))
 
-    # ---------------------------------------------------------------------------- #
-    #                                    Damage                                    #
-    # ---------------------------------------------------------------------------- #
-    damage_inst = if damage isa AbstractDamage
-        damage
-    elseif damage === :grady_kipp95       # all flaws explicit (Benz & Asphaug 1995)
-        GradyKipp95Damage{T}(E = T(211.0e9), m = 9.0, k = 1.0e31)   # σ_t = 350 MPa at V_ref = 1 cm^3
-    elseif damage === :grady_kipp94       # one explicit flaw per particle (Benz & Asphaug 1994)
-        GradyKipp94Damage{T}(E = T(211.0e9), m = 9.0, k = 1.0e31)
-    elseif damage === :no_damage
-        NoDamage()
-    else
-        error("Unknown damage model for iron: :$damage")
-    end
+    # σ_t = 350 MPa at V_ref = 1 cm^3
+    damage_inst = damage_component(damage, "Iron damage",
+        GradyKipp95Damage => () -> GradyKipp95Damage{T}(E = T(211.0e9), m = 9.0, k = 1.0e31),
+        GradyKipp94Damage => () -> GradyKipp94Damage{T}(E = T(211.0e9), m = 9.0, k = 1.0e31),
+        NoDamage          => () -> NoDamage())
+
+    pl_inst = component(plasticity, AbstractPlasticity, "Iron plasticity",
+        NullPlasticity => () -> NullPlasticity())
 
     return SolidMaterial(; eos = eos_inst, elasticity = el_inst,
-                         plasticity, damage = damage_inst, viscosity, ρ = ρ_ref)
+                         plasticity = pl_inst, damage = damage_inst, viscosity, ρ = ρ_ref)
 end

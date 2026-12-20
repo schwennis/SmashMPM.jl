@@ -30,44 +30,26 @@ and before the grid swap. Does nothing without heating.
 mixing_loss!(transfer::AbstractTransfer, grid::AbstractGrid) =
     transfer_heating(transfer) ? _mixing_loss!(grid) : nothing
 
-function _mixing_loss!(grid::DenseGrid)
-    s, r = grid.state_write, grid.state_read
-    s.e_mix .= _node_mixing_loss.(s.e_mix, s.mass, s.momentum.x, s.momentum.y, s.momentum.z,
-                                  r.mass, r.momentum.x, r.momentum.y, r.momentum.z)
-    return nothing
+# One thread per node of the write state; the read node with the same index holds
+# the reference velocity (node not present in the read state: u = 0)
+@kernel function mixing_loss_kernel!(w, r)
+    I   = @index(Global, Cartesian)
+    idx = Tuple(I)
+    T   = eltype(w.state.mass)
+    i, j, k = node_index(w, I)
+    ridx, ok = lookup_node(r, i, j, k)
+    m_r = ok ? node_mass(r, ridx) : zero(T)
+    p_r = ok ? node_momentum(r, ridx) : zero(SVector{3, T})
+    p   = node_momentum(w, idx)
+    w.state.e_mix[idx...] = _node_mixing_loss(node_e_mix(w, idx), node_mass(w, idx), p[1], p[2], p[3],
+                                              m_r, p_r[1], p_r[2], p_r[3])
 end
 
-function _mixing_loss!(grid::SparseGrid)
-    n = grid.n_active_write
-    n == 0 && return nothing
-    s, r = grid.state_write, grid.state_read
-    backend = KernelAbstractions.get_backend(s.mass)
-    sparse_mixing_loss_kernel!(backend)(
-        s.e_mix, s.mass, s.momentum.x, s.momentum.y, s.momentum.z,
-        grid.map_write.tile_keys, grid.map_read,
-        r.mass, r.momentum.x, r.momentum.y, r.momentum.z; ndrange = (TILE_VOLUME, n))
-    KernelAbstractions.synchronize(backend)
-    return nothing
-end
+_mixing_loss!(grid::SingleFieldGrid) = launch_on_nodes!(mixing_loss_kernel!, grid, read_access(grid))
 
 # MultiFieldGrid: mixing happens only inside a field (the bodies of different
 # fields never share a node value); the contact adds its own loss afterwards.
 _mixing_loss!(grid::MultiFieldGrid) = (foreach(_mixing_loss!, grid.fields); nothing)
-
-# One thread per node of the active write tiles; the read tile with the same key
-# holds the reference velocity (tile not active in the read state: u = 0)
-@kernel function sparse_mixing_loss_kernel!(e, m, px, py, pz, keys_write, map_read, m_r, prx, pry, prz)
-    l, t = @index(Global, NTuple)
-    T  = eltype(e)
-    tr = find_tile(map_read, keys_write[t])
-    if tr == 0
-        e[l, t] = _node_mixing_loss(e[l, t], m[l, t], px[l, t], py[l, t], pz[l, t],
-                                    zero(T), zero(T), zero(T), zero(T))
-    else
-        e[l, t] = _node_mixing_loss(e[l, t], m[l, t], px[l, t], py[l, t], pz[l, t],
-                                    m_r[l, tr], prx[l, tr], pry[l, tr], prz[l, tr])
-    end
-end
 
 
 # ---------------------------------------------------------------------------- #
@@ -137,7 +119,6 @@ function energy_budget(model::MPMModel{T}) where {T}
         if has_internal_energy(mat)
             internal += sum(p.mass .* internal_energy.(Ref(mat), p.mat_state); init=zero(T))
         end
-        # AoSoA padding particles have V0 = 0 (their F = I, no contribution)
         elastic += sum(p.V0 .* strain_energy.(Ref(mat), p.mat_state, p.F); init=zero(T))
     end
     return (kinetic = kinetic, internal = internal, elastic = elastic, pending = pending,

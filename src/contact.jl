@@ -171,25 +171,25 @@ end
     map(s -> _spline_gradient((a, b, c) -> _dense_mass(s.mass, a, b, c), i, j, k, inv_dx), states)
 
 # --- node gradients: SparseGrid ---------------------------------------------- #
-@inline function _sparse_gradients(::ParticleMassGradient, grads, states, maps, domain, l, tiles, ijk, inv_dx::T) where {T}
+@inline function _sparse_gradients(::ParticleMassGradient, grads, states, maps, nodes, l, tiles, ijk, inv_dx::T) where {T}
     z = zero(SVector{3, T})
     return map((a, tf) -> tf != 0 ? a[l, tf] : z, grads, tiles)
 end
 
 # 3x3x3 neighbourhood: at most 8 tiles, looked up once with the stencil cache
 # (only at contact nodes, where at least two fields carry mass)
-@inline function _sparse_spline_gradient(s, map, domain, tf, i, j, k, inv_dx::T) where {T}
+@inline function _sparse_spline_gradient(s, map, nodes, tf, i, j, k, inv_dx::T) where {T}
     tf == 0 && return zero(SVector{3, T})       # field not present at this node
     st = find_stencil_tiles(map, (i, j, k), -1, 1)
     function mass(a, b, c)
-        node_in_domain(domain, a, b, c) || return zero(T)
+        in_box(nodes, a, b, c) || return zero(T)
         t = node_tile(st, a, b, c)
         return t == 0 ? zero(T) : s.mass[local_index(a, b, c), t]
     end
     return _spline_gradient(mass, i, j, k, inv_dx)
 end
-@inline function _sparse_gradients(::SplineMassGradient, grads, states, maps, domain, l, tiles, (i, j, k), inv_dx)
-    return map((s, mp, tf) -> _sparse_spline_gradient(s, mp, domain, tf, i, j, k, inv_dx), states, maps, tiles)
+@inline function _sparse_gradients(::SplineMassGradient, grads, states, maps, nodes, l, tiles, (i, j, k), inv_dx)
+    return map((s, mp, tf) -> _sparse_spline_gradient(s, mp, nodes, tf, i, j, k, inv_dx), states, maps, tiles)
 end
 
 
@@ -280,7 +280,7 @@ end
 # Possible optimization: the N - 1 hash lookups are the same for all
 # TILE_VOLUME threads of a tile (one workgroup per tile / precomputed list of
 # shared tiles). Contact zones are small, so this is not the bottleneck yet.
-@inline function sparse_contact_node!(contact, stage, transfer, states, grads, maps, domain, keys_own, own, l, t, inv_dx)
+@inline function sparse_contact_node!(contact, stage, transfer, states, grads, maps, nodes, keys_own, own, l, t, inv_dx)
     key   = keys_own[t]
     tiles = map((mp, f) -> f == own ? t : find_tile(mp, key), maps, tuple_indices(maps))
     # owner = first field that has this tile
@@ -290,27 +290,27 @@ end
     idxs    = map(tf -> (l, tf), tiles)
     present = map(tf -> tf != 0, tiles)
     normals = contact_normals(contact)
-    gradients() = _sparse_gradients(normals, grads, states, maps, domain, l, tiles, node_index(key, l), inv_dx)
+    gradients() = _sparse_gradients(normals, grads, states, maps, nodes, l, tiles, node_index(key, l), inv_dx)
     contact_update!(contact, stage, transfer, states, idxs, present, gradients)
     return nothing
 end
 
-@kernel function sparse_contact_kernel!(contact, stage, transfer, states, grads, maps, domain, keys_own, own, inv_dx)
+@kernel function sparse_contact_kernel!(contact, stage, transfer, states, grads, maps, nodes, keys_own, own, inv_dx)
     l, t = @index(Global, NTuple)
-    sparse_contact_node!(contact, stage, transfer, states, grads, maps, domain, keys_own, own, l, t, inv_dx)
+    sparse_contact_node!(contact, stage, transfer, states, grads, maps, nodes, keys_own, own, l, t, inv_dx)
 end
 
 function node_contact!(contact::AbstractContact, grid::MultiFieldGrid{T, N, <:SparseGrid}, transfer, stage) where {T, N}
     _check_normals(contact, grid)
     states  = map(f -> f.state_write, grid.fields)
     maps    = map(f -> f.map_write, grid.fields)
-    domain  = first(grid.fields).domain
+    nodes   = first(grid.fields).nodes
     backend = KernelAbstractions.get_backend(first(states).mass)
     kernel  = sparse_contact_kernel!(backend)
     for own in 1:N-1
         n = grid.fields[own].n_active_write
         n == 0 && continue
-        kernel(contact, stage, transfer, states, grid.mass_gradient, maps, domain, maps[own].tile_keys, own, grid.inv_dx;
+        kernel(contact, stage, transfer, states, grid.mass_gradient, maps, nodes, maps[own].tile_keys, own, grid.inv_dx;
                ndrange = (TILE_VOLUME, n))
     end
     KernelAbstractions.synchronize(backend)

@@ -117,8 +117,10 @@ function add_self_gravity!(force::FFTSelfGravity, fields)
     boxes = map(node_box, fields)
     lo = reduce((a, b) -> min.(a, b), map(first, boxes))
     hi = reduce((a, b) -> max.(a, b), map(last, boxes))
-    # gravity nodes stay on the fine nodes 1 + n * coarsening, wherever the box is
-    lo = coarsening .* fld.(lo .- 1, coarsening) .+ 1
+    # gravity nodes stay on the global nodes x = n * coarsening * dx, wherever the box is
+    # and whatever the origin of the grid (node i is the global node k = i - 1 + k0)
+    k0 = round.(Int, first(fields).origin .* first(fields).inv_dx)
+    lo = coarsening .* fld.(lo .- 1 .+ k0, coarsening) .+ 1 .- k0
 
     dx = 1 / first(fields).inv_dx
     fit_gravity_grid!(force, Tuple(fld.(hi .- lo, coarsening) .+ 2), coarsening * dx)

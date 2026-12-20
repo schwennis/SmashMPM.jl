@@ -21,7 +21,7 @@ struct SpeedupRow
     step::Dict{String, Float64}
 end
 
-# Grid configurations of the speedup benchmark (open domain, no walls)
+# Grid configurations of the speedup benchmark (no walls; the DenseGrid needs a box)
 const SPEEDUP_GRIDS = (
     ("DenseGrid",  DenseGrid),
     ("SparseGrid", SparseGrid),
@@ -83,7 +83,7 @@ function run_speedup_benchmarks(
     end
 
     mat = isnothing(material) ?
-        Basalt(T; eos=:tillotson, elasticity=:hypoelastic, viscosity=BulkViscosity{T}()) : material
+        Basalt(T; eos=TillotsonEOS, elasticity=HypoElasticity, viscosity=BulkViscosity{T}()) : material
     gravity = ConstantGravity(SVector{3, T}(0.0, -9.81, 0.0))
 
     rows = SpeedupRow[]

@@ -8,8 +8,8 @@
 # compile time (zero cost: no runtime dispatch, no extra branches or loads).
 #
 # Used by: g2p2g! (solver/g2p2g.jl), initial_p2g! (setup/initial_p2g.jl),
-#          extract_velocities (export/extract_velocities.jl),
-#          FFTSelfGravity (selfgravity/self_gravity.jl)
+#          extract_velocities (export/extract_velocities.jl), the node kernels
+#          (grid.jl: kick, external forces, walls), FFTSelfGravity
 #
 # Included from grid.jl after dense_grid.jl and sparse_grid.jl.
 # ---------------------------------------------------------------------------- #
@@ -91,23 +91,23 @@ struct DenseAccess{S, C}
     contact::C              # contact data of the P2G (nothing: no contact)
 end
 
-struct SparseAccess{S, M <: AbstractTileMap, D <: AbstractDomain, C}
+struct SparseAccess{S, M <: AbstractTileMap, B, C}
     state::S                # StructArray{GridNode}, indexed by (l, t)
     map::M                  # tile map that belongs to `state`
-    domain::D
+    nodes::B                # IndexBox of the existing nodes (nothing: unbounded)
     contact::C              # contact data of the P2G (nothing: no contact)
 end
 
 DenseAccess(state) = DenseAccess(state, nothing)
-SparseAccess(state, map, domain) = SparseAccess(state, map, domain, nothing)
+SparseAccess(state, map, nodes) = SparseAccess(state, map, nodes, nothing)
 
 Adapt.@adapt_structure DenseAccess
 Adapt.@adapt_structure SparseAccess
 
 read_access(g::DenseGrid)   = DenseAccess(g.state_read)
 write_access(g::DenseGrid)  = DenseAccess(g.state_write)
-read_access(g::SparseGrid)  = SparseAccess(g.state_read,  g.map_read,  g.domain)
-write_access(g::SparseGrid) = SparseAccess(g.state_write, g.map_write, g.domain)
+read_access(g::SparseGrid)  = SparseAccess(g.state_read,  g.map_read,  g.nodes)
+write_access(g::SparseGrid) = SparseAccess(g.state_write, g.map_write, g.nodes)
 
 # Access of the grid that particle set `s` reads from / scatters into. A
 # single-field grid serves every set; a MultiFieldGrid hands out the field of
@@ -117,12 +117,12 @@ write_access(g::AbstractGrid, s) = write_access(g)
 
 """Copy of a grid access with the contact data `c` (used by the MultiFieldGrid)."""
 with_contact(a::DenseAccess, c)  = DenseAccess(a.state, c)
-with_contact(a::SparseAccess, c) = SparseAccess(a.state, a.map, a.domain, c)
+with_contact(a::SparseAccess, c) = SparseAccess(a.state, a.map, a.nodes, c)
 
 # node status returned by node_slot
 const NODE_OK       = 0     # node exists
 const NODE_CLIPPED  = 1     # outside of the grid / box: silently skipped
-const NODE_INACTIVE = 2     # inside the domain, but its tile is not active
+const NODE_INACTIVE = 2     # inside the grid, but its tile is not active
 
 # ---- position check --------------------------------------------------------- #
 # DenseGrid: no check (as before, out-of-grid nodes are clipped in node_slot)
@@ -149,7 +149,7 @@ end
 
 @inline function node_slot(g::SparseAccess, st::StencilTiles, i, j, k)
     l = local_index(i, j, k)
-    node_in_domain(g.domain, i, j, k) || return (l, 0), NODE_CLIPPED   # OpenDomain: always true
+    in_box(g.nodes, i, j, k) || return (l, 0), NODE_CLIPPED   # unbounded: always true
     t = node_tile(st, i, j, k)
     return (l, t), ifelse(t == 0, NODE_INACTIVE, NODE_OK)
 end
@@ -159,11 +159,31 @@ end
 @inline node_index(::DenseAccess, I::CartesianIndex{3})  = Tuple(I)
 @inline node_index(g::SparseAccess, I::CartesianIndex{2}) = node_index(g.map.tile_keys[I[2]], I[1])
 
+"""
+    lookup_node(access, i, j, k) -> (idx, present)
+
+Index of the global node (i, j, k) in the state of the access and whether it
+exists there (DenseGrid: inside the array; SparseGrid: tile active).
+"""
+@inline lookup_node(g::DenseAccess, i, j, k) = (i, j, k), checkbounds(Bool, g.state.mass, i, j, k)
+@inline function lookup_node(g::SparseAccess, i, j, k)
+    l, t = find_node(g.map, g.nodes, i, j, k)
+    return (l, t), t != 0
+end
+
 # ---- node data -------------------------------------------------------------- #
 @inline node_mass(g, idx)     = g.state.mass[idx...]
 @inline node_momentum(g, idx) = g.state.momentum[idx...]
 @inline node_force(g, idx)    = g.state.force[idx...]
 @inline node_e_mix(g, idx)    = g.state.e_mix[idx...]
+
+"""Set the momentum of a node (not atomic: for loops over the nodes)."""
+@inline function set_momentum!(g, idx, p)
+    g.state.momentum.x[idx...] = p[1]
+    g.state.momentum.y[idx...] = p[2]
+    g.state.momentum.z[idx...] = p[3]
+    return nothing
+end
 
 """
     reference_velocity(g, cache, i, j, k, T) -> SVector{3}
@@ -265,7 +285,7 @@ node_range(grid::SparseGrid) = (TILE_VOLUME, grid.n_active_write)
 """Lowest and highest node index of the write state (SparseGrid: of its active tiles)."""
 node_box(grid::DenseGrid) = (SVector(1, 1, 1), SVector(size(grid.state_write.mass)))
 node_box(grid::SparseGrid) =
-    _dense_node_box(OpenDomain(), Array(view(grid.map_write.tile_keys, 1:grid.n_active_write)))
+    _dense_node_box(nothing, Array(view(grid.map_write.tile_keys, 1:grid.n_active_write)))
 
 
 # ---- host-side checks ------------------------------------------------------- #

@@ -19,22 +19,21 @@ function add_grid_benchmarks!(
     #                                Dense Grid                                #
     # ------------------------------------------------------------------------ #
     N          = SVector{3, Int}(n_side, n_side, n_side)
-    dense_grid = DenseGrid(T(1.0), N, zero(SVector{3, T}), 2, backend)
+    o          = zero(SVector{3, T})
+    dense_grid = DenseGrid(T(1.0), o, N, BoxDomain(o .+ 2, o .+ (n_side - 3)); backend)
     populate_dense_grid!(dense_grid, backend)
 
     dense = grp["DenseGrid_$(n_side)³"] = BenchmarkGroup()
-    dense["grid_reset!"] = @benchmarkable(
-        sync_run!(grid_reset!, $backend, $dense_grid)
+    dense["swap_states!"] = @benchmarkable(
+        sync_run!(SmashMPM.swap_states!, $backend, $dense_grid)
     )
     # fill! on plain arrays, no kernel launch on the CPU
-    is_cpu(backend) && expect_no_allocs!(dense, "grid_reset!")
+    is_cpu(backend) && expect_no_allocs!(dense, "swap_states!")
 
     # ------------------------------------------------------------------------ #
     #                               Sparse Grid                                #
     # ------------------------------------------------------------------------ #
-    sparse_grid, p_sets, spline, _ = make_populated_sparse_grid(
-        n_particles_sparse, backend; T=T, domain_type=:open
-    )
+    sparse_grid, p_sets, spline = make_populated_sparse_grid(n_particles_sparse, backend; T=T, bounded=false)
 
     sparse = grp["SparseGrid_$(n_particles_sparse)p"] = BenchmarkGroup()
     # activate_tiles! needs an empty write map before every evaluation (evals = 1)

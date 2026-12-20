@@ -16,18 +16,23 @@
 @testset "Particle generation" begin
     ρ, h  = 2000.0, 0.02
     v0, ω = V3(1, 0, 0.5), V3(0.3, -1, 2)
-    shapes = (Sphere(0.3, V3(0.1, -0.2, 0.3))                                         => 4 / 3 * π * 0.3^3,
-              RectangularPrism{Float64}(width = 0.4, height = 0.3, depth = 0.2, center = V3(1, 2, 3),
-                                        euler_angles = V3(0.3, -0.2, 1.1))             => 0.4 * 0.3 * 0.2,
-              Cylinder{Float64}(radius = 0.2, height = 0.5, center = V3(0, 1, 0),
-                                euler_angles = V3(0.5, 0, 0))                          => π * 0.2^2 * 0.5)
+    mat   = NeoHookean(ρ = ρ, E = 1e6, ν = 0.3)
+    shapes = (Sphere(radius = 0.3, center = V3(0.1, -0.2, 0.3))                       => 4 / 3 * π * 0.3^3,
+              RectangularPrism(width = 0.4, height = 0.3, depth = 0.2, center = V3(1, 2, 3),
+                               euler_angles = V3(0.3, -0.2, 1.1))                      => 0.4 * 0.3 * 0.2,
+              Cylinder(radius = 0.2, height = 0.5, center = V3(0, 1, 0),
+                       euler_angles = V3(0.5, 0, 0))                                   => π * 0.2^2 * 0.5)
     e_mass = e_com = e_vel = 0.0
     for (shape, V) in shapes
-        pos, vel, mass, vol = generate_particles(shape, h, ρ, v0, ω)
+        d = only(S.body_particles(Body(Part(shape, mat); velocity = v0, angular_velocity = ω), h, Float64))
+        pos, vel, mass, vol = d.pos, d.vel, d.mass, d.vol
+        @test pos == generate_particles(shape, h)
+        x_cm   = sum(mass .* pos) / sum(mass)
         e_mass = max(e_mass, abs(sum(mass) / (ρ * V) - 1))
-        e_com  = max(e_com, norm(sum(mass .* pos) / sum(mass) - shape.center) / h)
-        e_vel  = max(e_vel, maximum(norm.(vel .- (Ref(v0) .+ cross.(Ref(ω), pos .- Ref(shape.center))))))
+        e_com  = max(e_com, norm(x_cm - shape.center) / h)
+        e_vel  = max(e_vel, maximum(norm.(vel .- (Ref(v0) .+ cross.(Ref(ω), pos .- Ref(x_cm))))))
         @test all(==(h^3), vol) && all(==(ρ * h^3), mass)
+        @test d.affine == S.skew(ω)
     end
     @test e_mass < 0.03          # volume up to the staircase surface
     @test e_com < 1e-10          # symmetric lattice around the center
@@ -61,11 +66,17 @@ end
 end
 
 @testset "build_mpm_model: domain options" begin
-    sparse(; kw...) = colliding_blocks(; grid_type = SparseGrid, kw...).grid.domain
-    @test sparse() isa OpenDomain                                         # open boundaries
-    @test sparse(boundary_condition = NoSlipBoundary()) isa BoxDomain     # walls need a box
-    @test sparse(domain = FittedBox()) isa BoxDomain
-    @test_throws ErrorException sparse(domain = OpenDomain(), boundary_condition = NoSlipBoundary())
+    sparse(; kw...) = colliding_blocks(; grid_type = SparseGrid, kw...).grid
+    @test sparse().domain isa OpenDomain && sparse().nodes === nothing      # open boundaries
+    box = sparse(domain = BLOCKS_BOX, boundary_condition = NoSlipBoundary())
+    @test box.domain == BLOCKS_BOX && box.nodes isa S.IndexBox
+    # the dense grid covers the box + 2 ghost nodes, its nodes lie on multiples of dx
+    dense = colliding_blocks().grid
+    @test size(dense.state_read.mass) == Tuple(round.(Int, (BLOCKS_BOX.hi - BLOCKS_BOX.lo) / 0.1) .+ 1 .+ 4)
+    @test dense.origin ≈ BLOCKS_BOX.lo .- 0.2
+    # walls need a box, a DenseGrid needs a box
+    @test_throws ArgumentError sparse(domain = OpenDomain(), boundary_condition = NoSlipBoundary())
+    @test_throws ArgumentError colliding_blocks(domain = OpenDomain())
 end
 
 
@@ -111,7 +122,7 @@ end
 
     models = (dense = colliding_blocks(; transfer = tr),
               open  = colliding_blocks(; transfer = tr, grid_type = SparseGrid),
-              box   = colliding_blocks(; transfer = tr, grid_type = SparseGrid, domain = FittedBox()))
+              box   = colliding_blocks(; transfer = tr, grid_type = SparseGrid, domain = BLOCKS_BOX))
     tot0   = map(m -> grid_totals(m.grid), models)
     P_a0   = set_momentum(models.dense, 1)
     P_ref  = sum(ps -> sum(ps.particles.mass), models.dense.particle_sets) * 1.0    # M × 1 m/s
@@ -225,10 +236,10 @@ end
     # relative to reference velocities, so ½|v|² = 5.4e5 J/kg never has to cancel.
     T = Float32
     e_max = maximum((APIC(heating = true), PolyPIC(heating = true))) do tr
-        body  = Body(RectangularPrism{T}(width = T(2e-3), height = T(2e-3), depth = T(2e-3)),
-                     SVector{3, T}(1000, 300, 0), zero(SVector{3, T}), Aluminum(T))
-        setup = SimulationSetup(dx = T(2.5e-4), t_max = T(1), padding = 4, buffer_width = SVector(8, 8, 8),
-                                dt_max = T(1e-6), grid_type = G, transfer = tr)
+        body  = Body(Part(RectangularPrism(width = T(2e-3), height = T(2e-3), depth = T(2e-3)), Aluminum(T));
+                     velocity = (1000, 300, 0))
+        setup = SimulationSetup(dx = T(2.5e-4), t_max = T(1), dt_max = T(1e-6), grid_type = G, transfer = tr,
+                                domain = default_domain(G, BoxDomain((-4e-3, -3e-3, -3e-3), (4e-3, 3e-3, 3e-3))))
         model = run!(build_mpm_model((body,), setup), 40)
         maximum(st -> abs(st.e), model.particle_sets[1].particles.mat_state)
     end
@@ -249,4 +260,21 @@ end
         end
         @test d < 1e-10 * 2.5e-4
     end
+end
+
+@testset "Particle reorder buffer (on / off)" begin
+    off = colliding_blocks()
+    @test all(ps -> !S.has_buffer(ps) && ps.particles_buffer === nothing, off.particle_sets)
+
+    setup = SimulationSetup(dx = 0.1, t_max = 1.0, particle_buffer = true)
+    body  = Body(Part(RectangularPrism(width = 0.4, height = 0.4, depth = 0.4), NeoHookean(ρ = 1000.0, E = 1e6, ν = 0.3)))
+    on    = build_mpm_model((body,), setup)
+    ps    = only(on.particle_sets)
+    @test S.has_buffer(ps) && length(ps.particles_buffer) == length(ps.particles)
+    @test ps.particles_buffer !== ps.particles                       # own memory
+    @test typeof(on.particle_sets) == typeof(build_mpm_model((body,), SimulationSetup(dx = 0.1, t_max = 1.0)).particle_sets)
+
+    # swapping is what a sort will do: both fields have the same type
+    ps.particles, ps.particles_buffer = ps.particles_buffer, ps.particles
+    @test S.has_buffer(ps)
 end

@@ -26,7 +26,6 @@ end
 
 Largest particle wave speed c_p + |v_p| of all particle sets (0 if there are no
 particles). Plain reduction over the particle arrays, used for the CFL condition.
-Padding particles of an AoSoA set have wave speed 0 and do not matter.
 """
 max_wavespeed(particle_sets::Tuple) = maximum(ps -> _max_wavespeed(ps.particles.wave_speed), particle_sets)
 

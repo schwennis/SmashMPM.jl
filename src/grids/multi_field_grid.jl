@@ -101,13 +101,8 @@ end
 
 # Zero the part of the gradient that the last P2G has written (before the swap).
 # Invariant: at the start of every step the whole gradient buffer is zero.
-function _clear_gradient!(grad, ::DenseGrid)
-    fill!(grad.x, 0); fill!(grad.y, 0); fill!(grad.z, 0)
-    return nothing
-end
-function _clear_gradient!(grad, field::SparseGrid)
-    used = 1:field.n_active_write
-    fill!(view(grad.x, :, used), 0); fill!(view(grad.y, :, used), 0); fill!(view(grad.z, :, used), 0)
+function _clear_gradient!(grad, field::SingleFieldGrid)
+    foreach(a -> fill!(active_view(field, a), 0), (grad.x, grad.y, grad.z))
     return nothing
 end
 
@@ -149,14 +144,6 @@ check_stencil(g::MultiFieldGrid, spline) = foreach(f -> check_stencil(f, spline)
 # ---------------------------------------------------------------------------- #
 #                       Grid interface (field by field)                        #
 # ---------------------------------------------------------------------------- #
-function grid_reset!(grid::MultiFieldGrid)
-    _clear_gradients!(grid.mass_gradient, grid.fields)
-    foreach(grid_reset!, grid.fields)
-    _reset_fracture!(grid.fracture, grid)
-    return nothing
-end
-_reset_fracture!(::Nothing, grid) = nothing
-
 """
     grid_reset!(grid::MultiFieldGrid, particle_sets, spline)
 

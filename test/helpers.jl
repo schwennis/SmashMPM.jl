@@ -25,15 +25,23 @@ position_set(pts::AbstractVector{<:SVector{3}}) =
 
 
 """
+    padded_box(origin, dx, N, pad)
+
+BoxDomain of the nodes 1..N without `pad` wall nodes on every side.
+"""
+padded_box(origin, dx, N, pad) = BoxDomain(origin .+ pad * dx, origin .+ (N .- 1 .- pad) .* dx)
+
+"""
     box_grid(G, n)
 
-n³ grid (DenseGrid, or SparseGrid(BoxDomain) with every tile of the box active)
-with unit mass on every node of the write state, padding 2.
+n³ grid (DenseGrid, or bounded SparseGrid with every tile of the box active)
+with unit mass on every node of the write state, 2 wall nodes on every side.
 """
 function box_grid(::Type{G}, n) where {G}
     N, dx, o = SVector(n, n, n), 0.5, V3(-1.0, 0.5, 2.0)
-    G === DenseGrid && return (g = DenseGrid(dx, N, o, 2); g.state_write.mass .= 1; g)
-    g = SparseGrid(dx, N, o, 2)
+    dom = padded_box(o, dx, N, 2)
+    G === DenseGrid && return (g = DenseGrid(dx, o, N, dom); g.state_write.mass .= 1; g)
+    g = SparseGrid(dx, o, N, dom)
     nodes = vec([S.node_position(o, 1 / dx, Tuple(I)...) for I in CartesianIndices((n, n, n))])
     activate_tiles!(g, (position_set(nodes),), QuadraticSpline())
     g.state_write.mass .= 1
@@ -152,13 +160,13 @@ material_zoo(T) = (
     "LinearElastic"       => LinearElastic(ρ = T(1000), E = T(1e6), ν = T(0.3)),
     "NeoHookean"          => NeoHookean(ρ = T(1000), E = T(1e6), ν = T(0.3)),
     "Al hypo, Tillotson"  => Aluminum(T),
-    "Al hyper, J2, q"     => Aluminum(T; elasticity = :hyperelastic, viscosity = BulkViscosity{T}(),
+    "Al hyper, J2, q"     => Aluminum(T; elasticity = HyperElasticity, viscosity = BulkViscosity{T}(),
                                       plasticity = J2Plasticity(σ_y0 = T(2.76e8), H = T(6.8e8))),
-    "Fe Murnaghan, GK"    => Iron(T; eos = :murnaghan, damage = :grady_kipp95),
+    "Fe Murnaghan, GK"    => Iron(T; eos = MurnaghanEOS, damage = GradyKipp95Damage),
     "Basalt GK, q"        => Basalt(T; viscosity = BulkViscosity{T}()),
-    "Basalt GK94, q"      => Basalt(T; damage = :grady_kipp94, viscosity = BulkViscosity{T}()),
-    "Basalt Lundborg, GK94+shear" => Basalt(T; damage = :grady_kipp94_shear, plasticity = :lundborg),
-    "Basalt Collins, GK+shear, melt" => Basalt(T; damage = :grady_kipp95_shear,
+    "Basalt GK94, q"      => Basalt(T; damage = GradyKipp94Damage, viscosity = BulkViscosity{T}()),
+    "Basalt Lundborg, GK94+shear" => Basalt(T; damage = (GradyKipp94Damage, ShearDamage), plasticity = LundborgPlasticity),
+    "Basalt Collins, GK+shear, melt" => Basalt(T; damage = (GradyKipp95Damage, ShearDamage),
                                       plasticity = CollinsPlasticity(Y0 = T(1e5), Ym = T(1.5e9), μi = T(1.5), μd = T(0.8),
                                                                      Y0d = T(1e5), tensile_pressure_limit = T(1e6),
                                                                      e_melt = T(3.4e6))),
@@ -169,26 +177,36 @@ material_zoo(T) = (
 # ---------------------------------------------------------------------------- #
 #                                   Scenes                                     #
 # ---------------------------------------------------------------------------- #
+# The scenes run on a DenseGrid by default, which needs a BoxDomain (faces at
+# multiples of dx, a few cells around the bodies); a SparseGrid runs open.
+"Box around `colliding_blocks`."
+const BLOCKS_BOX = BoxDomain((-1.1, -0.8, -0.8), (1.0, 0.9, 0.8))
+"Box around `dust_collision`."
+const DUST_BOX   = BoxDomain((-1.3, -1.0, -0.9), (1.2, 1.0, 0.9))
+"Box around `single_block`."
+const BLOCK_BOX  = BoxDomain((-0.8, -0.8, -0.8), (0.8, 0.8, 0.8))
+
+"The box for a DenseGrid, open boundaries for a SparseGrid."
+default_domain(grid_type, box) = grid_type <: DenseGrid ? box : OpenDomain()
+
 """
 Two spinning elastic blocks of different density and stiffness that collide
 (contact through the shared grid). Exercises every term of the transfer:
 translation, rotation, deformation, multi-body nodes.
 """
-function colliding_blocks(; grid_type = DenseGrid, transfer = APIC(), domain = S.AutoDomain(),
-                            T = Float64, boundary_condition = NullBoundaryCondition(), contact = NoContact(),
-                            contact_groups = nothing)
+function colliding_blocks(; grid_type = DenseGrid, transfer = APIC(), domain = default_domain(grid_type, BLOCKS_BOX),
+                            T = Float64, boundary_condition = NullBoundaryCondition(), contact = NoContact())
     soft = NeoHookean(ρ = T(1000), E = T(1e6), ν = T(0.3))
     hard = NeoHookean(ρ = T(2000), E = T(4e6), ν = T(0.25))
-    a = Body(RectangularPrism{T}(width = T(0.4), height = T(0.4), depth = T(0.4),
-                                 center = SVector{3, T}(-0.25, 0.03, 0)),
-             SVector{3, T}(2, 0, 0.1), SVector{3, T}(0, 1, 3), soft)
-    b = Body(RectangularPrism{T}(width = T(0.3), height = T(0.3), depth = T(0.3),
-                                 center = SVector{3, T}(0.25, -0.05, 0.02)),
-             SVector{3, T}(-1, 0.2, 0), SVector{3, T}(2, 0, -1), hard)
-    setup = SimulationSetup(dx = T(0.1), t_max = T(10), dt_max = T(1e-3), padding = 4,
-                            buffer_width = SVector(4, 4, 4), grid_type = grid_type,
+    a = Body(Part(RectangularPrism(width = T(0.4), height = T(0.4), depth = T(0.4),
+                                   center = SVector{3, T}(-0.25, 0.03, 0)), soft);
+             velocity = (2, 0, 0.1), angular_velocity = (0, 1, 3))
+    b = Body(Part(RectangularPrism(width = T(0.3), height = T(0.3), depth = T(0.3),
+                                   center = SVector{3, T}(0.25, -0.05, 0.02)), hard);
+             velocity = (-1, 0.2, 0), angular_velocity = (2, 0, -1))
+    setup = SimulationSetup(dx = T(0.1), t_max = T(10), dt_max = T(1e-3), grid_type = grid_type,
                             transfer = transfer, domain = domain, boundary_condition = boundary_condition,
-                            contact = contact, contact_groups = contact_groups)
+                            contact = contact)
     # heating = true only exercises the heat code path here; NeoHookean has no
     # internal energy to store it, which build_mpm_model rightly warns about
     return with_logger(NullLogger()) do
@@ -199,23 +217,24 @@ end
 "Two colliding blocks of pressureless dust (perfectly inelastic, see HeatDust)."
 function dust_collision(; grid_type = DenseGrid, transfer = APIC(), T = Float64, contact = NoContact())
     mat = HeatDust(T(1000))
-    a = RectangularPrism{T}(width = T(0.5), height = T(0.5), depth = T(0.4), center = SVector{3, T}(-0.3, 0.05, 0))
-    b = RectangularPrism{T}(width = T(0.4), height = T(0.4), depth = T(0.4), center = SVector{3, T}(0.27, -0.05, 0.02))
-    bodies = (Body(a, SVector{3, T}(1, 0.1, 0), SVector{3, T}(0, 0, 2), mat),
-              Body(b, SVector{3, T}(-1.5, 0, 0.2), SVector{3, T}(1, 0, 0), mat))
-    setup = SimulationSetup(dx = T(0.1), t_max = T(10), padding = 4, buffer_width = SVector(5, 5, 5),
+    a = RectangularPrism(width = T(0.5), height = T(0.5), depth = T(0.4), center = SVector{3, T}(-0.3, 0.05, 0))
+    b = RectangularPrism(width = T(0.4), height = T(0.4), depth = T(0.4), center = SVector{3, T}(0.27, -0.05, 0.02))
+    bodies = (Body(Part(a, mat); velocity = (1, 0.1, 0), angular_velocity = (0, 0, 2)),
+              Body(Part(b, mat); velocity = (-1.5, 0, 0.2), angular_velocity = (1, 0, 0)))
+    setup = SimulationSetup(dx = T(0.1), t_max = T(10), domain = default_domain(grid_type, DUST_BOX),
                             dt_max = T(0.01), grid_type = grid_type, transfer = transfer, contact = contact)
     return build_mpm_model(bodies, setup)
 end
 
 "Head-on impact of two aluminium cubes at 2 × 300 m/s (Tillotson, hypoelastic)."
 function al_impact(; transfer = APIC(), cfl = 0.4, grid_type = SparseGrid, T = Float64)
-    a = RectangularPrism{T}(width = T(2e-3), height = T(2e-3), depth = T(2e-3), center = SVector{3, T}(-1.2e-3, 0, 0))
-    b = RectangularPrism{T}(width = T(2e-3), height = T(2e-3), depth = T(2e-3), center = SVector{3, T}(1.2e-3, 0, 0))
-    bodies = (Body(a, SVector{3, T}(300, 0, 0), zero(SVector{3, T}), Aluminum(T)),
-              Body(b, SVector{3, T}(-300, 0, 0), zero(SVector{3, T}), Aluminum(T)))
-    setup = SimulationSetup(dx = T(2.5e-4), t_max = T(1), padding = 4, buffer_width = SVector(4, 4, 4),
-                            dt_max = T(1e-6), cfl_number = T(cfl), grid_type = grid_type, transfer = transfer)
+    a = RectangularPrism(width = T(2e-3), height = T(2e-3), depth = T(2e-3), center = SVector{3, T}(-1.2e-3, 0, 0))
+    b = RectangularPrism(width = T(2e-3), height = T(2e-3), depth = T(2e-3), center = SVector{3, T}(1.2e-3, 0, 0))
+    bodies = (Body(Part(a, Aluminum(T)); velocity = (300, 0, 0)),
+              Body(Part(b, Aluminum(T)); velocity = (-300, 0, 0)))
+    setup = SimulationSetup(dx = T(2.5e-4), t_max = T(1), dt_max = T(1e-6), cfl_number = T(cfl),
+                            domain = default_domain(grid_type, BoxDomain((-5e-3, -3e-3, -3e-3), (5e-3, 3e-3, 3e-3))),
+                            grid_type = grid_type, transfer = transfer)
     return build_mpm_model(bodies, setup)
 end
 
@@ -224,10 +243,10 @@ function single_block(; grid_type = DenseGrid, v0 = zero(V3), ω = zero(V3), T =
                         external_force = NoExternalForce(), t_max = 1.0, transfer = APIC(),
                         material = NeoHookean(ρ = T(1000), E = T(1e6), ν = T(0.3)),
                         dx = 0.1, cfl = 0.4, edge = 0.4)
-    shape = RectangularPrism{T}(width = T(edge), height = T(edge), depth = T(edge))
-    body  = Body(shape, SVector{3, T}(v0), SVector{3, T}(ω), material)
+    shape = RectangularPrism(width = T(edge), height = T(edge), depth = T(edge))
+    body  = Body(Part(shape, material); velocity = v0, angular_velocity = ω)
     setup = SimulationSetup(dx = T(dx), t_max = T(t_max), dt_max = T(1), cfl_number = T(cfl),
-                            padding = 3, buffer_width = SVector(3, 3, 3), grid_type = grid_type,
+                            domain = default_domain(grid_type, BLOCK_BOX), grid_type = grid_type,
                             external_force = external_force, transfer = transfer)
     return build_mpm_model((body,), setup)
 end

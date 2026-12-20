@@ -71,7 +71,7 @@ function add_material_benchmarks!(suite::BenchmarkGroup, ::Type{T}=Float64) wher
     # ------------------------------------------------------------------------ #
     # The Tillotson EoS branches on ρ and e, every branch is benchmarked on its own
     grp["eos"] = BenchmarkGroup()
-    iron_till = Iron(T; eos=:tillotson).eos
+    iron_till = Iron(T; eos=TillotsonEOS).eos
     st_till   = init_state(iron_till)
     ρ0        = iron_till.ρ0
 
@@ -92,7 +92,7 @@ function add_material_benchmarks!(suite::BenchmarkGroup, ::Type{T}=Float64) wher
         $iron_till, $st_till, $(T(0.80) * ρ0), $(T(2.0) * iron_till.Ecv)
     )
 
-    iron_murn = Iron(T; eos=:murnaghan).eos
+    iron_murn = Iron(T; eos=MurnaghanEOS).eos
     st_murn   = init_state(iron_murn)
     grp["eos"]["Murnaghan_compression"] = @benchmarkable update_eos(
         $iron_murn, $st_murn, $(T(1.05) * ρ0), $(zero(T))
