@@ -945,7 +945,7 @@ end
     rubble(pl) = Basalt(Float64; damage = dm, plasticity = pl)
     run_D1(mat) = drive(mat, with_damage(initial_material_state(mat), 1.0), cshear, 1e-5, 400; V0)
     τ_dev(σ) = von_mises(σ) / sqrt(3)
-    for (pl, keeps_shear) in ((:none, false), (coll, true), (:lundborg, true),
+    for (pl, keeps_shear) in ((NullPlasticity, false), (coll, true), (LundborgPlasticity, true),
                               (LundborgPlasticity(; Y0 = 90e6, Ym = 1.5e9, μi = 1.5, μd = 0.8, qψ = 0.256,
                                                   degrade_deviator = true), false))
         mat = rubble(pl)
@@ -1110,9 +1110,9 @@ end
     # energy g_n W_n goes into heat, G (and c) stays bounded
     D_f = 0.995                                               # ≥ D_frac, g_n = 0.005
     s_n = @SMatrix [0.0 2e8 0.0; 2e8 0.0 0.0; 0.0 0.0 0.0]
-    for (el_sym, el_n) in ((:hypoelastic, S.HypoElasticState(s_n)),
-                           (:hyperelastic, S.HyperElasticState(SMatrix{3, 3}(Diagonal([1.5, 1 / 1.5, 1.0])))))
-        mf  = Basalt(Float64; elasticity = el_sym, damage = dm)
+    for (el, el_n) in ((HypoElasticity, S.HypoElasticState(s_n)),
+                       (HyperElasticity, S.HyperElasticState(SMatrix{3, 3}(Diagonal([1.5, 1 / 1.5, 1.0])))))
+        mf  = Basalt(Float64; elasticity = el, damage = dm)
         st_n = S.remake_state(with_damage(initial_material_state(mf), D_f); elastic_state = el_n)
         W_n = (1 - D_f) * S.elastic_energy(mf.elasticity, el_n, 1.0)
         σ5, st5 = material_model(mf, st_n, I3, zero(M3), V0, m, 0.0, dx)

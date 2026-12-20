@@ -234,11 +234,15 @@ end
     @test all(m -> all(f -> S.missed_count(f.map_read) == 0, m.grid.fields), (models.open, models.box))
 end
 
-"Two elastic blocks face to face, approaching with ±va (x) and sliding with ±vt (y)."
+"""
+Two elastic blocks face to face, approaching with ±va (x) and sliding with ±vt (y).
+The faces lie on node planes (x = -0.4, 0, 0.1, 0.5; nodes at multiples of dx), one
+cell apart: the expectations below depend on where the faces sit relative to the nodes.
+"""
 function sliding_blocks(; contact, grid_type = DenseGrid, va = 0.3, vt = 1.0)
     mat = NeoHookean(ρ = 1000.0, E = 1e6, ν = 0.3)
     box(x) = RectangularPrism(width = 0.4, height = 0.4, depth = 0.4, center = V3(x, 0, 0))
-    bodies = (Body(Part(box(-0.25), mat); velocity = V3(va, vt, 0)), Body(Part(box(0.25), mat); velocity = V3(-va, -vt, 0)))
+    bodies = (Body(Part(box(-0.2), mat); velocity = V3(va, vt, 0)), Body(Part(box(0.3), mat); velocity = V3(-va, -vt, 0)))
     setup  = SimulationSetup(dx = 0.1, t_max = 10.0, dt_max = 1e-3, grid_type = grid_type, contact = contact,
                              domain = BoxDomain((-1.2, -1.0, -1.0), (1.2, 1.0, 1.0)))
     return build_mpm_model(bodies, setup)
@@ -275,28 +279,58 @@ end
     @test E_hot.kinetic ≈ E_cold.kinetic rtol = 1e-10
 end
 
+"""
+Two stressed cubes (edge 6 cells) one cell apart, approaching with ±5 m/s. `shift`
+moves both in x: 0.005 puts their faces on node planes (x = -0.06, 0, 0.01, 0.07),
+0 puts them halfway between nodes. Returns (hot, cold, plain): heating, no heating,
+heating without contact. `cfl`: CFL number of the time steps.
+"""
+function stressed_cubes(c, G; shift = 0.005, cfl = 0.4)
+    solid() = SolidMaterial(; eos = MurnaghanEOS{Float64}(ρ0 = 1000.0, K0 = 1e7, n = 4.0, η_limit = 0.9),
+                            elasticity = HypoElasticity{Float64}(5e6), ρ = 1000.0)
+    cube(x, v) = Body(Part(RectangularPrism(width = 0.06, height = 0.06, depth = 0.06, center = V3(x + shift, 0.01, 0)), solid());
+                      velocity = V3(v, 0, 0))
+    model(tr, contact) = build_mpm_model((cube(-0.035, 5.0), cube(0.035, -5.0)),
+        SimulationSetup(dx = 0.01, t_max = 1.0, cfl_number = cfl, grid_type = G, transfer = tr, contact = contact,
+                        domain = G === DenseGrid ? BoxDomain((-0.13, -0.09, -0.09), (0.14, 0.11, 0.09)) : OpenDomain()))
+    return model(APIC(heating = true), c), model(APIC(), c), model(APIC(heating = true), NoContact())
+end
+
+"Largest total energy (relative to the start) of a model over `n` steps, stepping all `models`."
+function max_energy_growth!(model, models, n)
+    E0 = energy_budget(model).total
+    e_max = 0.0
+    for _ in 1:n
+        foreach(step!, models)
+        e_max = max(e_max, energy_budget(model).total / E0)
+    end
+    return e_max
+end
+
 @testset "Stressed contact with heating creates no energy ($(nameof(typeof(c))), $(nameof(G)))" for
         c in (BardenhagenContact(μ = 0.3), FractureContact(μ_body = 0.3)), G in (DenseGrid, SparseGrid)
     # Every field sees a free surface at the contact: the stress kicks the edge nodes towards
     # the other body. That velocity is the contact force, not dissipation (AfterKick books
     # only the friction work). Booking it as heat made the total grow every step.
-    solid() = SolidMaterial(; eos = MurnaghanEOS{Float64}(ρ0 = 1000.0, K0 = 1e7, n = 4.0, η_limit = 0.9),
-                            elasticity = HypoElasticity{Float64}(5e6), ρ = 1000.0)
-    cube(x, v) = Body(Part(RectangularPrism(width = 0.06, height = 0.06, depth = 0.06, center = V3(x, 0.01, 0)), solid());
-                      velocity = V3(v, 0, 0))
-    model(tr, contact) = build_mpm_model((cube(-0.035, 5.0), cube(0.035, -5.0)),
-        SimulationSetup(dx = 0.01, t_max = 1.0, grid_type = G, transfer = tr, contact = contact,
-                        domain = G === DenseGrid ? BoxDomain((-0.13, -0.09, -0.09), (0.13, 0.11, 0.09)) : OpenDomain()))
-    hot, cold, plain = model(APIC(heating = true), c), model(APIC(), c), model(APIC(heating = true), NoContact())
+    hot, cold, plain = stressed_cubes(c, G)
     E0 = energy_budget(hot).total
-    e_max = 0.0
-    for _ in 1:200
-        foreach(step!, (hot, cold, plain))
-        e_max = max(e_max, energy_budget(hot).total / E0)
-    end
+    e_max = max_energy_growth!(hot, (hot, cold, plain), 200)
     @test e_max <= 1 + 1e-3                                         # was +3 % here, ×3 in a stiff impact
     @test energy_budget(hot).total > energy_budget(cold).total      # the heat is booked
     @test energy_budget(hot).total / E0 > energy_budget(plain).total / E0 - 0.05   # loses about as much as one grid
+end
+
+@testset "Stressed contact with heating, faces between nodes: overshoot shrinks with dt" begin
+    # With the faces halfway between nodes the total overshoots by ~3 % at CFL 0.4 (with and
+    # without contact). energy_budget takes the grid kinetic energy of the kicked state, half
+    # a step off the elastic energy; during the compression ~2 % of E0 per step change form.
+    # A time integration effect, not an energy source: it vanishes with dt
+    # (diagnostics/heating_energy_timestep.jl: 3.0 / 1.3 / 0.5 % at CFL 0.4 / 0.2 / 0.1).
+    overshoot(cfl) = ((hot, cold, plain) = stressed_cubes(BardenhagenContact(μ = 0.3), DenseGrid; shift = 0.0, cfl);
+                      max_energy_growth!(hot, (hot,), round(Int, 31 * 0.4 / cfl) + 10) - 1)
+    o4, o2 = overshoot(0.4), overshoot(0.2)
+    @test o4 > 0.01                     # the effect is there (else this test checks nothing)
+    @test o2 < 0.6 * o4                 # and shrinks at least ∝ dt
 end
 
 @testset "One body of several parts is the shared grid ($(nameof(G)))" for G in (DenseGrid, SparseGrid)
