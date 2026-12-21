@@ -36,13 +36,14 @@ end
 
 
 # Most complex material: Tillotson + hyperelasticity + J2 + Grady-Kipp + bulk viscosity
-kernel_material(T) = Basalt(T; elasticity = :hyperelastic, viscosity = BulkViscosity{T}(),
+kernel_material(T) = Basalt(T; elasticity = HyperElasticity, viscosity = BulkViscosity{T}(),
                             plasticity = J2Plasticity(σ_y0 = T(1e8), H = T(1e9)))
 
 function kernel_model(grid_type, transfer, T)
-    body = Body(RectangularPrism{T}(width = T(0.4), height = T(0.3), depth = T(0.3)),
-                SVector{3, T}(1, 0, 0), SVector{3, T}(0, 0, 2), kernel_material(T))
+    body = Body(Part(RectangularPrism(width = T(0.4), height = T(0.3), depth = T(0.3)), kernel_material(T));
+                velocity = (1, 0, 0), angular_velocity = (0, 0, 2))
     return build_mpm_model((body,), SimulationSetup(dx = T(0.1), t_max = T(1), grid_type = grid_type,
+                                                    domain = default_domain(grid_type, BLOCK_BOX),
                                                     transfer = transfer))
 end
 
@@ -72,13 +73,12 @@ end
 # the grid (8x the nodes). KA spawns up to nthreads tasks per launch, hence the
 # small allowance per thread.
 @testset "grid operations: $(nameof(G))" for G in (DenseGrid, SparseGrid)
-    field(n) = fill(V3(1, 2, 3), n, n, n)
-    ops = ("grid_reset!"      => (g, n) -> (S.grid_reset!, (g,)),
-           "grid_kick!"       => (g, n) -> (S.grid_kick!, (g, 0.1)),
-           "ConstantGravity"  => (g, n) -> (apply_external_forces!, (ConstantGravity(V3(0, -9.81, 0)), g, 0.1)),
-           "RadialInvSquare"  => (g, n) -> (apply_external_forces!, (RadialInvSquareForceField(-3.0, zero(V3)), g, 0.1)),
-           "VectorFieldForce" => (g, n) -> (apply_external_forces!, (VectorFieldForce(field(n)), g, 0.1)),
-           "NoSlipBoundary"   => (g, n) -> (apply_boundary_condition!, (NoSlipBoundary(), g)))
+    radial(x) = -3.0 * x / (norm(x) + eps())^3
+    ops = ("swap_states!"      => (g, n) -> (S.swap_states!, (g,)),
+           "grid_kick!"        => (g, n) -> (S.grid_kick!, (g, 0.1)),
+           "ConstantGravity"   => (g, n) -> (apply_external_forces!, (ConstantGravity(V3(0, -9.81, 0)), g, 0.1)),
+           "AccelerationField" => (g, n) -> (apply_external_forces!, (AccelerationField(radial), g, 0.1)),
+           "NoSlipBoundary"    => (g, n) -> (apply_boundary_condition!, (NoSlipBoundary(), g)))
 
     @testset "$name" for (name, op) in ops
         f, args   = op(box_grid(G, 16), 16)
@@ -103,11 +103,12 @@ end
 # Two bodies with different material types: the particle sets form a
 # heterogeneous tuple, every `map` / `foreach` over it must be unrolled.
 hetero_bodies(T) =
-    (Body(Sphere(T(0.3), SVector{3, T}(-0.4, 0, 0)), SVector{3, T}(1, 0, 0), SVector{3, T}(0, 0, 2),
-          NeoHookean(ρ = T(1000), E = T(1e6), ν = T(0.3))),
-     Body(RectangularPrism{T}(width = T(0.4), height = T(0.3), depth = T(0.3), center = SVector{3, T}(0.4, 0, 0)),
-          zero(SVector{3, T}), zero(SVector{3, T}), Aluminum(T)))
-hetero_setup(G, T; ppc = 2) = SimulationSetup(dx = T(0.1), t_max = T(1), ppc_1d = ppc, grid_type = G, transfer = PolyPIC())
+    (Body(Part(Sphere(radius = T(0.3), center = SVector{3, T}(-0.4, 0, 0)), NeoHookean(ρ = T(1000), E = T(1e6), ν = T(0.3)));
+          velocity = (1, 0, 0), angular_velocity = (0, 0, 2)),
+     Body(Part(RectangularPrism(width = T(0.4), height = T(0.3), depth = T(0.3), center = SVector{3, T}(0.4, 0, 0)),
+               Aluminum(T))))
+hetero_setup(G, T; ppc = 2) = SimulationSetup(dx = T(0.1), t_max = T(1), ppc_1d = ppc, grid_type = G, transfer = PolyPIC(),
+                                              domain = default_domain(G, BoxDomain((-1, -1, -1), (1, 1, 1))))
 
 @testset "host side: $(nameof(G)), $T" for G in (DenseGrid, SparseGrid), T in (Float64, Float32)
     bodies = hetero_bodies(T)

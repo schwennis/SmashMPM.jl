@@ -24,6 +24,21 @@ compile time, no runtime indexing into the heterogeneous tuple.
 
 
 # ---------------------------------------------------------------------------- #
+#                        Float type of user given coordinates                  #
+# ---------------------------------------------------------------------------- #
+_number_type(x::Number) = typeof(x)
+_number_type(x) = promote_type(map(typeof, Tuple(x))...)    # tuple / vector of numbers, e.g. (1.5, 0, 0)
+
+"""
+    coordinate_type(args...)
+
+Float type of numbers, tuples and vectors given by the user, e.g. `Float64` for
+`(1.5, 0, 0)` and `Float32` for `(1f0, 0, 0)`.
+"""
+coordinate_type(args...) = float(promote_type(map(_number_type, args)...))
+
+
+# ---------------------------------------------------------------------------- #
 #                                Not Implemented                               #
 # ---------------------------------------------------------------------------- #
 # "not implemented" fallback for unimplemented functions

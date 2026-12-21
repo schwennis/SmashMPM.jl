@@ -22,6 +22,7 @@ Pkg.activate(@__DIR__)
 using BenchmarkTools
 using KernelAbstractions
 using StaticArrays
+using LinearAlgebra
 using Printf
 using SmashMPM
 

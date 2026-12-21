@@ -4,7 +4,7 @@
 #   node law     Bardenhagen at one node: approach removed, separation and
 #                sliding free, Coulomb stick / slip, momentum exact, heat equals
 #                the kinetic energy loss, Galilean invariant (Float32)
-#   setup        one field per body / per contact group, invalid input
+#   setup        one field per body (a body of several parts is one group)
 #   kernels      type stable and allocation free (Float64, Float32); without
 #                contact the contact data is compiled away
 #   simulation   conservation on DenseGrid / SparseGrid (open, box) with the
@@ -106,32 +106,36 @@ end
 # ---------------------------------------------------------------------------- #
 #                                    Setup                                     #
 # ---------------------------------------------------------------------------- #
-three_bodies(T = Float64) = (
-    Body(RectangularPrism{T}(width = T(0.3), height = T(0.3), depth = T(0.3), center = SVector{3, T}(-0.4, 0, 0)),
-         SVector{3, T}(1, 0, 0), zero(SVector{3, T}), NeoHookean(ρ = T(1000), E = T(1e6), ν = T(0.3))),
-    Body(RectangularPrism{T}(width = T(0.2), height = T(0.3), depth = T(0.3), center = SVector{3, T}(-0.15, 0, 0)),
-         SVector{3, T}(1, 0, 0), zero(SVector{3, T}), NeoHookean(ρ = T(3000), E = T(4e6), ν = T(0.3))),
-    Body(Sphere(T(0.2), SVector{3, T}(0.35, 0.05, 0)), SVector{3, T}(-1, 0, 0), zero(SVector{3, T}), Aluminum(T)))
+# two blocks and a sphere: as three bodies, or as a projectile of two welded parts
+# (one body, two materials) against a target
+three_parts(T) = (
+    Part(RectangularPrism(width = T(0.3), height = T(0.3), depth = T(0.3), center = SVector{3, T}(-0.4, 0, 0)),
+         NeoHookean(ρ = T(1000), E = T(1e6), ν = T(0.3))),
+    Part(RectangularPrism(width = T(0.2), height = T(0.3), depth = T(0.3), center = SVector{3, T}(-0.15, 0, 0)),
+         NeoHookean(ρ = T(3000), E = T(4e6), ν = T(0.3))),
+    Part(Sphere(radius = T(0.2), center = SVector{3, T}(0.35, 0.05, 0)), Aluminum(T)))
+three_bodies(T = Float64) = ((a, b, c) = three_parts(T);
+    (Body(a; velocity = (1, 0, 0)), Body(b; velocity = (1, 0, 0)), Body(c; velocity = (-1, 0, 0))))
+projectile_and_target(T = Float64) = ((a, b, c) = three_parts(T);
+    (Body(a, b; velocity = (1, 0, 0)), Body(c; velocity = (-1, 0, 0))))
 
 @testset "build_mpm_model: contact fields ($(nameof(G)))" for G in (DenseGrid, SparseGrid)
-    bodies = three_bodies()
-    setup(; kw...) = SimulationSetup(dx = 0.1, t_max = 1.0, grid_type = G; kw...)
+    setup(; kw...) = SimulationSetup(dx = 0.1, t_max = 1.0, grid_type = G,
+                                     domain = G === DenseGrid ? BoxDomain((-1, -1, -1), (1, 1, 1)) : OpenDomain(); kw...)
 
-    @test build_mpm_model(bodies, setup()).grid isa G                       # default: one shared grid
-    grid = build_mpm_model(bodies, setup(contact = BardenhagenContact())).grid
+    @test build_mpm_model(three_bodies(), setup()).grid isa G               # default: one shared grid
+    grid = build_mpm_model(three_bodies(), setup(contact = BardenhagenContact())).grid
     @test grid isa MultiFieldGrid && S.n_fields(grid) == 3 && grid.set_field == (1, 2, 3)
     @test all(f -> f isa G, grid.fields)
 
-    # projectile of two welded parts (group 1) against a target (group 2)
-    model = build_mpm_model(bodies, setup(contact = BardenhagenContact(μ = 0.2), contact_groups = (1, 1, 2)))
+    # projectile of two welded parts (body 1) against a target (body 2)
+    model = build_mpm_model(projectile_and_target(), setup(contact = BardenhagenContact(μ = 0.2)))
+    @test length(model.particle_sets) == 3                                  # one particle set per part
     @test S.n_fields(model.grid) == 2 && model.grid.set_field == (1, 1, 2)
     M = map(ps -> sum(ps.particles.mass), model.particle_sets)
     @test grid_totals(model.grid.fields[1]).M ≈ M[1] + M[2] rtol = 1e-13      # every body in its field
     @test grid_totals(model.grid.fields[2]).M ≈ M[3] rtol = 1e-13
 
-    @test_throws ArgumentError build_mpm_model(bodies, setup(contact = BardenhagenContact(), contact_groups = (1, 3, 3)))
-    @test_throws ArgumentError build_mpm_model(bodies, setup(contact = BardenhagenContact(), contact_groups = (1, 2)))
-    @test_throws ArgumentError build_mpm_model(bodies, setup(contact_groups = (1, 1, 2)))   # groups without contact
     @test_throws ArgumentError BardenhagenContact(μ = -0.1)
 end
 
@@ -143,9 +147,10 @@ end
         G in (DenseGrid, SparseGrid), nm in (SplineMassGradient(), ParticleMassGradient()),
         T in (Float64, Float32)
     # three bodies of two material types (heterogeneous tuple), two fields
-    setup(; kw...) = SimulationSetup(dx = T(0.1), t_max = T(1), grid_type = G, transfer = PolyPIC(heating = true); kw...)
+    setup(; kw...) = SimulationSetup(dx = T(0.1), t_max = T(1), grid_type = G, transfer = PolyPIC(heating = true),
+                                     domain = G === DenseGrid ? BoxDomain((-1, -1, -1), (1, 1, 1)) : OpenDomain(); kw...)
     model = with_logger(NullLogger()) do                # NeoHookean cannot take up heat (warning)
-        build_mpm_model(three_bodies(T), setup(contact = BardenhagenContact(μ = 0.3, normals = nm), contact_groups = (1, 1, 2)))
+        build_mpm_model(projectile_and_target(T), setup(contact = BardenhagenContact(μ = 0.3, normals = nm)))
     end
     g     = model.grid
     # the P2G only scatters a mass gradient if the normals need it
@@ -162,7 +167,7 @@ end
         @test allocs(S.g2p2g_particle!, args...) == 0
     end
     # without contact the contact slot is `nothing`: the plain single-grid access
-    plain = with_logger(() -> build_mpm_model(three_bodies(T), setup()), NullLogger())
+    plain = with_logger(() -> build_mpm_model(projectile_and_target(T), setup()), NullLogger())
     @test S.write_access(plain.grid, 1).contact === nothing
 
     # node law and node update (the code one thread of the contact kernel runs)
@@ -178,7 +183,7 @@ end
         else
             maps = map(f -> f.map_write, g.fields)
             (S.sparse_contact_node!, (model.contact, stage, model.transfer, states, g.mass_gradient, maps,
-                                      g.fields[1].domain, maps[1].tile_keys, 1, 1, 1, g.inv_dx))
+                                      g.fields[1].nodes, maps[1].tile_keys, 1, 1, 1, g.inv_dx))
         end
         @test_opt args[1](args[2]...)
         @test_call args[1](args[2]...)
@@ -202,7 +207,7 @@ end
     c      = BardenhagenContact(μ = 0.3, normals = nm)
     models = (dense = colliding_blocks(; transfer = tr, contact = c),
               open  = colliding_blocks(; transfer = tr, contact = c, grid_type = SparseGrid),
-              box   = colliding_blocks(; transfer = tr, contact = c, grid_type = SparseGrid, domain = FittedBox()))
+              box   = colliding_blocks(; transfer = tr, contact = c, grid_type = SparseGrid, domain = BLOCKS_BOX))
     tot0   = map(m -> grid_totals(m.grid), models)
     P_a0   = set_momentum(models.dense, 1)
     P_ref  = sum(ps -> sum(ps.particles.mass), models.dense.particle_sets) * 1.0    # M × 1 m/s
@@ -229,13 +234,17 @@ end
     @test all(m -> all(f -> S.missed_count(f.map_read) == 0, m.grid.fields), (models.open, models.box))
 end
 
-"Two elastic blocks face to face, approaching with ±va (x) and sliding with ±vt (y)."
+"""
+Two elastic blocks face to face, approaching with ±va (x) and sliding with ±vt (y).
+The faces lie on node planes (x = -0.4, 0, 0.1, 0.5; nodes at multiples of dx), one
+cell apart: the expectations below depend on where the faces sit relative to the nodes.
+"""
 function sliding_blocks(; contact, grid_type = DenseGrid, va = 0.3, vt = 1.0)
     mat = NeoHookean(ρ = 1000.0, E = 1e6, ν = 0.3)
-    box(x) = RectangularPrism{Float64}(width = 0.4, height = 0.4, depth = 0.4, center = V3(x, 0, 0))
-    bodies = (Body(box(-0.25), V3(va, vt, 0), zero(V3), mat), Body(box(0.25), V3(-va, -vt, 0), zero(V3), mat))
-    setup  = SimulationSetup(dx = 0.1, t_max = 10.0, dt_max = 1e-3, padding = 4, buffer_width = SVector(6, 6, 6),
-                             grid_type = grid_type, contact = contact)
+    box(x) = RectangularPrism(width = 0.4, height = 0.4, depth = 0.4, center = V3(x, 0, 0))
+    bodies = (Body(Part(box(-0.2), mat); velocity = V3(va, vt, 0)), Body(Part(box(0.3), mat); velocity = V3(-va, -vt, 0)))
+    setup  = SimulationSetup(dx = 0.1, t_max = 10.0, dt_max = 1e-3, grid_type = grid_type, contact = contact,
+                             domain = BoxDomain((-1.2, -1.0, -1.0), (1.2, 1.0, 1.0)))
     return build_mpm_model(bodies, setup)
 end
 
@@ -270,34 +279,72 @@ end
     @test E_hot.kinetic ≈ E_cold.kinetic rtol = 1e-10
 end
 
+"""
+Two stressed cubes (edge 6 cells) one cell apart, approaching with ±5 m/s. `shift`
+moves both in x: 0.005 puts their faces on node planes (x = -0.06, 0, 0.01, 0.07),
+0 puts them halfway between nodes. Returns (hot, cold, plain): heating, no heating,
+heating without contact. `cfl`: CFL number of the time steps.
+"""
+function stressed_cubes(c, G; shift = 0.005, cfl = 0.4)
+    solid() = SolidMaterial(; eos = MurnaghanEOS{Float64}(ρ0 = 1000.0, K0 = 1e7, n = 4.0, η_limit = 0.9),
+                            elasticity = HypoElasticity{Float64}(5e6), ρ = 1000.0)
+    cube(x, v) = Body(Part(RectangularPrism(width = 0.06, height = 0.06, depth = 0.06, center = V3(x + shift, 0.01, 0)), solid());
+                      velocity = V3(v, 0, 0))
+    model(tr, contact) = build_mpm_model((cube(-0.035, 5.0), cube(0.035, -5.0)),
+        SimulationSetup(dx = 0.01, t_max = 1.0, cfl_number = cfl, grid_type = G, transfer = tr, contact = contact,
+                        domain = G === DenseGrid ? BoxDomain((-0.13, -0.09, -0.09), (0.14, 0.11, 0.09)) : OpenDomain()))
+    return model(APIC(heating = true), c), model(APIC(), c), model(APIC(heating = true), NoContact())
+end
+
+"Largest total energy (relative to the start) of a model over `n` steps, stepping all `models`."
+function max_energy_growth!(model, models, n)
+    E0 = energy_budget(model).total
+    e_max = 0.0
+    for _ in 1:n
+        foreach(step!, models)
+        e_max = max(e_max, energy_budget(model).total / E0)
+    end
+    return e_max
+end
+
 @testset "Stressed contact with heating creates no energy ($(nameof(typeof(c))), $(nameof(G)))" for
         c in (BardenhagenContact(μ = 0.3), FractureContact(μ_body = 0.3)), G in (DenseGrid, SparseGrid)
     # Every field sees a free surface at the contact: the stress kicks the edge nodes towards
     # the other body. That velocity is the contact force, not dissipation (AfterKick books
     # only the friction work). Booking it as heat made the total grow every step.
-    solid() = SolidMaterial(; eos = MurnaghanEOS{Float64}(ρ0 = 1000.0, K0 = 1e7, n = 4.0, η_limit = 0.9),
-                            elasticity = HypoElasticity{Float64}(5e6), ρ = 1000.0)
-    cube(x, v) = Body(RectangularPrism{Float64}(width = 0.06, height = 0.06, depth = 0.06, center = V3(x, 0.01, 0)),
-                      V3(v, 0, 0), zero(V3), solid())
-    model(tr, contact) = build_mpm_model((cube(-0.035, 5.0), cube(0.035, -5.0)),
-        SimulationSetup(dx = 0.01, t_max = 1.0, grid_type = G, transfer = tr, contact = contact,
-                        padding = 3, buffer_width = SVector(4, 4, 4)))
-    hot, cold, plain = model(APIC(heating = true), c), model(APIC(), c), model(APIC(heating = true), NoContact())
+    hot, cold, plain = stressed_cubes(c, G)
     E0 = energy_budget(hot).total
-    e_max = 0.0
-    for _ in 1:200
-        foreach(step!, (hot, cold, plain))
-        e_max = max(e_max, energy_budget(hot).total / E0)
-    end
+    e_max = max_energy_growth!(hot, (hot, cold, plain), 200)
     @test e_max <= 1 + 1e-3                                         # was +3 % here, ×3 in a stiff impact
     @test energy_budget(hot).total > energy_budget(cold).total      # the heat is booked
     @test energy_budget(hot).total / E0 > energy_budget(plain).total / E0 - 0.05   # loses about as much as one grid
 end
 
-@testset "One contact group is the shared grid ($(nameof(G)))" for G in (DenseGrid, SparseGrid)
-    # all bodies in one field: same physics as without contact (only rounding differs)
-    plain   = run!(colliding_blocks(; grid_type = G), 40)
-    grouped = run!(colliding_blocks(; grid_type = G, contact = BardenhagenContact(), contact_groups = (1, 1)), 40)
+@testset "Stressed contact with heating, faces between nodes: overshoot shrinks with dt" begin
+    # With the faces halfway between nodes the total overshoots by ~3 % at CFL 0.4 (with and
+    # without contact). energy_budget takes the grid kinetic energy of the kicked state, half
+    # a step off the elastic energy; during the compression ~2 % of E0 per step change form.
+    # A time integration effect, not an energy source: it vanishes with dt
+    # (diagnostics/heating_energy_timestep.jl: 3.0 / 1.3 / 0.5 % at CFL 0.4 / 0.2 / 0.1).
+    overshoot(cfl) = ((hot, cold, plain) = stressed_cubes(BardenhagenContact(μ = 0.3), DenseGrid; shift = 0.0, cfl);
+                      max_energy_growth!(hot, (hot,), round(Int, 31 * 0.4 / cfl) + 10) - 1)
+    o4, o2 = overshoot(0.4), overshoot(0.2)
+    @test o4 > 0.01                     # the effect is there (else this test checks nothing)
+    @test o2 < 0.6 * o4                 # and shrinks at least ∝ dt
+end
+
+@testset "One body of several parts is the shared grid ($(nameof(G)))" for G in (DenseGrid, SparseGrid)
+    # a spinning body of a soft and a hard part, welded together: with contact its parts
+    # share one field, i.e. the same physics as without contact (only rounding differs)
+    soft = NeoHookean(ρ = 1000.0, E = 1e6, ν = 0.3)
+    hard = NeoHookean(ρ = 2000.0, E = 4e6, ν = 0.25)
+    body = Body(Part(RectangularPrism(width = 0.4, height = 0.4, depth = 0.4, center = V3(-0.2, 0, 0)), soft),
+                Part(RectangularPrism(width = 0.3, height = 0.3, depth = 0.3, center = V3(0.15, 0.05, 0)), hard);
+                velocity = V3(1, 0, 0.1), angular_velocity = V3(0, 1, 3))
+    setup(contact) = SimulationSetup(dx = 0.1, t_max = 10.0, dt_max = 1e-3, grid_type = G, contact = contact,
+                                     domain = G === DenseGrid ? BoxDomain((-1, -1, -1), (1, 1, 1)) : OpenDomain())
+    plain   = run!(build_mpm_model((body,), setup(NoContact())), 40)
+    grouped = run!(build_mpm_model((body,), setup(BardenhagenContact())), 40)
     @test S.n_fields(grouped.grid) == 1
     @test maximum(norm.(all_positions(grouped) .- all_positions(plain))) < 1e-12
 end
@@ -305,9 +352,10 @@ end
 @testset "Walls act on every field" begin
     model = colliding_blocks(; contact = BardenhagenContact(), boundary_condition = NoSlipBoundary())
     run!(model, 5)
-    pad = model.grid.fields[1].padding
     @test all(model.grid.fields) do f
+        ilo, ihi = S.free_nodes(f.domain, f.origin, f.inv_dx)
         p = f.state_read.momentum
-        all(iszero, view(p.x, 1:pad, :, :)) && all(iszero, view(p.y, :, 1:pad, :)) && all(iszero, view(p.z, :, :, 1:pad))
+        all(iszero, view(p.x, 1:ilo[1]-1, :, :)) && all(iszero, view(p.y, :, 1:ilo[2]-1, :)) &&
+            all(iszero, view(p.z, :, :, ihi[3]+1:size(p.z, 3)))
     end
 end

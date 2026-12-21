@@ -36,8 +36,8 @@
 # The grid is a flat list of nodes, just like the particles. It is taken from the
 # read state of the grid (the same state `extract_velocities` uses):
 #   DenseGrid:  all nodes
-#   SparseGrid: all nodes of the active tiles only (nodes outside of a BoxDomain
-#               are left out). No conversion to a dense grid is needed.
+#   SparseGrid: all nodes of the active tiles only (nodes outside of a bounded
+#               grid are left out). No conversion to a dense grid is needed.
 #
 # Attributes: root: time, step
 #             particles: n_particles, n_sets
@@ -119,14 +119,14 @@ end
 #                                   Exporter                                   #
 # ---------------------------------------------------------------------------- #
 """
-    HDF5Exporter(; output_dir = "output", filename_prefix = "sim_", write_xdmf = true,
+    HDF5Exporter(; interval, output_dir = "output", filename_prefix = "sim_", write_xdmf = true,
                    compression_level = 3, export_particles = true, export_grid = false,
                    particle_fields = DEFAULT_PARTICLE_FIELDS,
                    grid_fields = DEFAULT_GRID_FIELDS)
 
-Writes one HDF5 file (+ an XDMF file for ParaView) per output step. Every particle
-set is written into its own group `particles/ParticleSet{i}` and is its own block
-in ParaView.
+Writes one HDF5 file (+ an XDMF file for ParaView) every `interval` of simulation
+time (and at the start and at t_max). Every particle set is written into its own
+group `particles/ParticleSet{i}` and is its own block in ParaView.
 
 `particle_fields` / `grid_fields` select the written quantities, as a tuple or
 vector of Symbols (or Strings). Position is always written.
@@ -141,12 +141,13 @@ Grid fields: `:node_index, :mass, :momentum, :force, :velocity`.
 
 # Examples
 ```julia
-HDF5Exporter(particle_fields = (:velocity, :stress, "mat_state/eos_state/p"))
-HDF5Exporter(particle_fields = (:default, :von_mises))     # defaults + von Mises
-HDF5Exporter(particle_fields = :all, export_grid = true, grid_fields = (:mass, :velocity))
+HDF5Exporter(interval = 1e-3, particle_fields = (:velocity, :stress, "mat_state/eos_state/p"))
+HDF5Exporter(interval = 1e-3, particle_fields = (:default, :von_mises))     # defaults + von Mises
+HDF5Exporter(interval = 1e-3, particle_fields = :all, export_grid = true, grid_fields = (:mass, :velocity))
 ```
 """
-struct HDF5Exporter <: AbstractExporter
+struct HDF5Exporter{T} <: AbstractExporter
+    interval::T
     output_dir::String
     filename_prefix::String
     write_xdmf::Bool
@@ -157,7 +158,8 @@ struct HDF5Exporter <: AbstractExporter
     grid_fields::FieldSelection
 end
 
-function HDF5Exporter(; output_dir::AbstractString = "output",
+function HDF5Exporter(; interval::Real,
+                        output_dir::AbstractString = "output",
                         filename_prefix::AbstractString = "sim_",
                         write_xdmf::Bool = true,
                         compression_level::Integer = 3,
@@ -169,7 +171,8 @@ function HDF5Exporter(; output_dir::AbstractString = "output",
                            what = "particle", allow_mat_state = true)
     g_sel = FieldSelection(grid_fields, GRID_FIELDS, DEFAULT_GRID_FIELDS;
                            what = "grid", allow_mat_state = false)
-    return HDF5Exporter(String(output_dir), String(filename_prefix), write_xdmf,
+    interval > 0 || throw(ArgumentError("HDF5Exporter: interval must be positive, got $interval"))
+    return HDF5Exporter(float(interval), String(output_dir), String(filename_prefix), write_xdmf,
                         Int(compression_level), export_particles, export_grid, p_sel, g_sel)
 end
 
@@ -243,7 +246,7 @@ function _export_grid_nodes(grid::SparseGrid)
     m = 0
     for t in order, l in 1:TILE_VOLUME
         i, j, k = node_index(tile_keys[t], l)
-        node_in_domain(grid.domain, i, j, k) || continue    # boundary tiles may stick out of a box
+        in_box(grid.nodes, i, j, k) || continue    # boundary tiles may stick out of a bounded grid
         m += 1
 
         ijk[1, m], ijk[2, m], ijk[3, m] = i, j, k

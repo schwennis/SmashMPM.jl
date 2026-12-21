@@ -21,7 +21,8 @@ function add_boundary_condition_benchmarks!(
     #                                Dense Grid                                #
     # ------------------------------------------------------------------------ #
     N          = SVector{3, Int}(n_side, n_side, n_side)
-    dense_grid = DenseGrid(T(1.0), N, zero(SVector{3, T}), 4, backend)
+    o          = zero(SVector{3, T})
+    dense_grid = DenseGrid(T(1.0), o, N, BoxDomain(o .+ 4, o .+ (n_side - 5)); backend)    # 4 wall nodes per side
     populate_dense_grid!(dense_grid, backend)
 
     dense = grp["DenseGrid_$(n_side)³"] = BenchmarkGroup()
@@ -38,9 +39,7 @@ function add_boundary_condition_benchmarks!(
     #                               Sparse Grid                                #
     # ------------------------------------------------------------------------ #
     # NoSlipBoundary needs walls, i.e. a BoxDomain
-    sparse_grid, _, _, _ = make_populated_sparse_grid(
-        n_particles_sparse, backend; T=T, domain_type=:box, padding=4
-    )
+    sparse_grid, _, _ = make_populated_sparse_grid(n_particles_sparse, backend; T=T, bounded=true)
 
     sparse = grp["SparseGrid_$(n_particles_sparse)p"] = BenchmarkGroup()
     sparse["NullBoundaryCondition"] = @benchmarkable(

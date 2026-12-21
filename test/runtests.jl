@@ -33,6 +33,7 @@ include("helpers.jl")
 const TEST_FILES = [
     "type_stability",
     "shapefunctions",
+    "geometry",
     "materials",
     "grids",
     "simulation",

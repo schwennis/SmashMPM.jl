@@ -17,7 +17,7 @@
 # ---------------------------------------------------------------------------- #
 
 # Device function for one particle. Early returns are fine here; the kernel
-# below is only a thin wrapper (and AoSoA / shared-memory variants can reuse it).
+# below is only a thin wrapper (shared-memory variants can reuse it).
 @inline function g2p2g_particle!(
     p_idx, particles, material,
     grid_read, grid_write,

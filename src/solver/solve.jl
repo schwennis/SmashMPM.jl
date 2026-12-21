@@ -118,24 +118,32 @@ end
 
 
 
-function solve!(model::MPMModel, setup::SimulationSetup)
+"""
+    solve!(model, exporter = NoExporter())
+
+Runs the model up to `model.t_max`. The exporter writes the start, every
+`exporter.interval` and t_max; the export times are stops of the time stepping
+(hit exactly).
+"""
+function solve!(model::MPMModel, exporter::AbstractExporter = NoExporter())
     T = typeof(model.t)
-    exporting = !(setup.exporter isa NoExporter)
+    exporting = !(exporter isa NoExporter)
 
     # export times k * Δ are stops of the time stepping (Δ = 0: only t_max)
-    Δ = exporting ? T(setup.export_time_interval) : zero(T)
-    exporting && Δ <= zero(T) && throw(ArgumentError("export_time_interval must be positive, got $Δ"))
+    Δ = T(export_interval(exporter))
 
     # The first dt comes from build_mpm_model and is already in the half kick, so it must
     # not be shortened here. It only crosses the first export if dt > Δ (dt_max <= Δ avoids that).
-    model.t + model.dt_previous > next_stop(model.t, Δ, model.t_max) &&
-        @warn "First time step is longer than export_time_interval, the first export is missed. Set dt_max <= export_time_interval."
+    exporting && model.t + model.dt_previous > next_stop(model.t, Δ, model.t_max) &&
+        @warn "First time step is longer than the export interval, the first export is missed. Set dt_max <= interval."
 
     t_start = model.t
     step = 0
 
-    println("Exported output at time $(format_sim_time(model.t)) (step $step).     ")
-    write_output(setup.exporter, model, step, model.t)
+    if exporting
+        write_output(exporter, model, step, model.t)
+        println("Exported output at time $(format_sim_time(model.t)) (step $step).")
+    end
 
     real_time_start = time()
     while model.t < model.t_max
@@ -149,9 +157,10 @@ function solve!(model::MPMModel, setup::SimulationSetup)
             elapsed_real_time = time() - real_time_start
             eta_seconds = elapsed_real_time / (model.t - t_start) * (model.t_max - model.t)
 
-            write_output(setup.exporter, model, step, model.t)
+            write_output(exporter, model, step, model.t)
             println("Exported output at time $(format_sim_time(model.t)) (step $step, current dt: $(format_sim_time(dt))). eta: $(format_eta(eta_seconds))")
             flush(stdout)
         end
     end
+    return model
 end

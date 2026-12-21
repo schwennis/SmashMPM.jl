@@ -51,14 +51,14 @@ function add_material_benchmarks!(suite::BenchmarkGroup, ::Type{T}=Float64) wher
     # ------------------------------------------------------------------------ #
     grp["solid_pipeline"] = BenchmarkGroup()
     for (mat_name, factory) in (("Iron", Iron), ("Basalt", Basalt)),
-        eos_sym in (:murnaghan, :tillotson),
-        el_sym in (:hypoelastic, :hyperelastic),
+        (eos_name, eos) in (("murnaghan", MurnaghanEOS), ("tillotson", TillotsonEOS)),
+        (el_name, el) in (("hypoelastic", HypoElasticity), ("hyperelastic", HyperElasticity)),
         (visc_name, visc) in (("NoVisc", SmashMPM.NoViscosity()), ("BulkVisc", BulkViscosity{T}()))
 
-        mat = factory(T; eos=eos_sym, elasticity=el_sym, viscosity=visc)
+        mat = factory(T; eos=eos, elasticity=el, viscosity=visc)
         st  = initial_material_state(mat)
         m   = mat.ρ * V0
-        key = "$(mat_name)_$(eos_sym)_$(el_sym)_$(visc_name)"
+        key = "$(mat_name)_$(eos_name)_$(el_name)_$(visc_name)"
 
         grp["solid_pipeline"][key] = @benchmarkable material_model(
             $mat, $st, $F_comp, $C_comp, $V0, $m, $dt, $dx
@@ -71,7 +71,7 @@ function add_material_benchmarks!(suite::BenchmarkGroup, ::Type{T}=Float64) wher
     # ------------------------------------------------------------------------ #
     # The Tillotson EoS branches on ρ and e, every branch is benchmarked on its own
     grp["eos"] = BenchmarkGroup()
-    iron_till = Iron(T; eos=:tillotson).eos
+    iron_till = Iron(T; eos=TillotsonEOS).eos
     st_till   = init_state(iron_till)
     ρ0        = iron_till.ρ0
 
@@ -92,7 +92,7 @@ function add_material_benchmarks!(suite::BenchmarkGroup, ::Type{T}=Float64) wher
         $iron_till, $st_till, $(T(0.80) * ρ0), $(T(2.0) * iron_till.Ecv)
     )
 
-    iron_murn = Iron(T; eos=:murnaghan).eos
+    iron_murn = Iron(T; eos=MurnaghanEOS).eos
     st_murn   = init_state(iron_murn)
     grp["eos"]["Murnaghan_compression"] = @benchmarkable update_eos(
         $iron_murn, $st_murn, $(T(1.05) * ρ0), $(zero(T))

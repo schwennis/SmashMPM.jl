@@ -1,51 +1,49 @@
 # ---------------------------------------------------------------------------- #
-#                      Domain options for the SparseGrid                       #
+#                               Simulation setup                               #
 # ---------------------------------------------------------------------------- #
-# SimulationSetup(domain = ...) accepts
-#   AutoDomain()   (default) open domain for NullBoundaryCondition, otherwise a
-#                  box fitted around the bodies (like the DenseGrid)
-#   OpenDomain()   always unbounded (open boundary conditions)
-#   FittedBox()    always a box fitted around the bodies incl. padding + buffer_width
-#                  (+ buffer_width_hi on the upper side, default: same as buffer_width)
-# The DenseGrid ignores this option (it is always a fitted box).
-struct AutoDomain end
-struct FittedBox end
+"""
+    SimulationSetup(; dx, t_max, kwargs...)
 
-resolve_domain(::AutoDomain, ::NullBoundaryCondition, N) = OpenDomain()
-resolve_domain(::AutoDomain, ::AbstractBoundaryCondition, N) = BoxDomain(N)
-resolve_domain(::FittedBox, ::AbstractBoundaryCondition, N) = BoxDomain(N)
-resolve_domain(::OpenDomain, ::NullBoundaryCondition, N) = OpenDomain()
-resolve_domain(::OpenDomain, bc::AbstractBoundaryCondition, N) =
-    error("$(typeof(bc)) needs walls and cannot be combined with an OpenDomain. " *
-          "Use NullBoundaryCondition for open boundaries or domain = FittedBox().")
+Everything `build_mpm_model` needs besides the bodies.
 
-
-@kwdef struct SimulationSetup{G, P, BC, EF, SF, B, T, E, DM, TR, CT, CG}
+| keyword | default | |
+|---|---|---|
+| `dx` | | node spacing |
+| `t_max` | | end time |
+| `domain` | `OpenDomain()` | `OpenDomain()` or `BoxDomain(lo, hi)` (walls of `NoSlipBoundary`) |
+| `grid_type` | `SparseGrid` | `SparseGrid` or `DenseGrid` (needs a `BoxDomain`) |
+| `ppc_1d` | 2 | particles per cell and axis (particle spacing `dx / ppc_1d`) |
+| `cfl_number` | 0.4 | |
+| `dt_max` | 0.01 | |
+| `boundary_condition` | `NullBoundaryCondition()` | |
+| `external_force` | `NoExternalForce()` | |
+| `shapefunction` | `QuadraticSpline()` | |
+| `transfer` | `APIC()` | `APIC()` / `PolyPIC()`, each optionally with `heating = true` |
+| `contact` | `NoContact()` | `NoContact()`: all bodies share one grid; otherwise every body gets its own velocity field |
+| `seed` | 0 | seed of randomly initialized material states (e.g. flaws) |
+| `particle_buffer` | `false` | `true`: every particle set gets a reorder buffer of its size (for sorting) |
+| `backend` | `CPU()` | |
+"""
+@kwdef struct SimulationSetup{G, BC, EF, SF, B, T, DM, TR, CT}
     # Grid
     dx::T
-    grid_type::Type{G} = DenseGrid
-    padding::Int = 2
-    buffer_width::SVector{3, Int} = zero(SVector{3, Int})
-    buffer_width_hi::SVector{3, Int} = buffer_width     # extra nodes on the upper side (default: symmetric)
-    domain::DM = AutoDomain()           # only used by the SparseGrid
+    domain::DM = OpenDomain()
+    grid_type::Type{G} = SparseGrid
 
-    # Properties
-    cfl_number::T = typeof(dx)(0.4)
+    # Time stepping
     t_max::T
+    cfl_number::T = typeof(dx)(0.4)
     dt_max::T = typeof(dx)(0.01)
+
+    # Discretization and physics
     ppc_1d::Int = 2
-    particle_set_type::Type{P} = SoAParticleSet
     boundary_condition::BC = NullBoundaryCondition()
     external_force::EF = NoExternalForce()
     shapefunction::SF = QuadraticSpline()
-    transfer::TR = APIC()               # APIC() / PolyPIC(), each optionally with heating = true
-    contact::CT = NoContact()           # NoContact() (bodies share one grid) / BardenhagenContact(μ = ...)
-    contact_groups::CG = nothing        # nothing: one field per body; (1, 1, 2): bodies 1, 2 share field 1
-    seed::Int = 0                       # seed for randomly initialized material states (e.g. flaws)
-
-    # Export Settings
-    exporter::E = NoExporter()
-    export_time_interval::T = typeof(dx)(0.1)
+    transfer::TR = APIC()
+    contact::CT = NoContact()
+    seed::Int = 0
+    particle_buffer::Bool = false
 
     # Backend
     backend::B = CPU()
@@ -53,168 +51,138 @@ end
 
 
 function bounding_box(positions::AbstractArray{SVector{3, T}}) where {T}
-    @assert !isempty(positions) "Positions array is empty. Cannot compute bounding box."
-    min_corner = positions[1]
-    max_corner = positions[1]
-
-    for pos in positions
-        min_corner = min.(min_corner, pos)
-        max_corner = max.(max_corner, pos)
-    end
-
-    return min_corner, max_corner
+    isempty(positions) && throw(ArgumentError("bounding_box: no positions"))
+    return reduce((a, b) -> min.(a, b), positions), reduce((a, b) -> max.(a, b), positions)
 end
+
 
 # ---------------------------------------------------------------------------- #
 #                               Grid construction                              #
 # ---------------------------------------------------------------------------- #
-function _build_grid(::Type{<:DenseGrid}, setup::SimulationSetup, N, origin, positions)
-    return DenseGrid(setup.dx, N, origin, setup.padding, setup.backend)
+function _build_grid(::Type{<:DenseGrid}, setup::SimulationSetup, origin, N, positions)
+    return DenseGrid(setup.dx, origin, N, setup.domain; backend = setup.backend)
 end
 
-function _build_grid(::Type{<:SparseGrid}, setup::SimulationSetup, N, origin, positions)
-    domain    = resolve_domain(setup.domain, setup.boundary_condition, N)
-    n_tiles   = count_tiles(positions, setup.dx, origin, setup.shapefunction; domain)
+function _build_grid(::Type{<:SparseGrid}, setup::SimulationSetup, origin, N, positions)
+    n_tiles   = count_tiles(positions, setup.dx, origin, setup.shapefunction, index_box(N))
     max_tiles = max(64, cld(5 * n_tiles, 4))        # 25 % headroom, the pool grows if needed
-    return SparseGrid(setup.dx, origin; domain, padding=setup.padding,
-                      backend=setup.backend, max_tiles)
+    return SparseGrid(setup.dx, origin, N, setup.domain; backend = setup.backend, max_tiles)
 end
 
-
-# ---------------------------------------------------------------------------- #
-#                          Contact: one field per body                         #
-# ---------------------------------------------------------------------------- #
-"""
-    contact_fields(contact_groups, n_bodies) -> NTuple{n_bodies, Int}
-
-Field of every body. `nothing`: one field per body. Otherwise the group numbers
-1..n of the bodies (no gaps); bodies of the same group share a field and stick
-together as without contact, e.g. the parts of a multi-material projectile.
-"""
-contact_fields(::Nothing, n_bodies::Int) = ntuple(identity, n_bodies)
-function contact_fields(groups, n_bodies::Int)
-    length(groups) == n_bodies ||
-        throw(ArgumentError("contact_groups needs one group per body ($n_bodies), got $(length(groups))"))
-    fields = ntuple(b -> Int(groups[b]), n_bodies)
-    sort(unique(collect(fields))) == 1:maximum(fields) ||
-        throw(ArgumentError("contact_groups must use the numbers 1..n without gaps, got $groups"))
-    return fields
-end
+# positions of the parts that belong to field / body f
+_positions_of(part_data, set_body, f) = reduce(vcat, [d.pos for (d, b) in zip(part_data, set_body) if b == f])
 
 # Without contact all bodies share one grid (type stable, the default). A contact
-# algorithm gets a MultiFieldGrid: one grid of `grid_type` per field, all with the
-# same box N and origin (node (i, j, k) is the same point in every field); a
-# SparseGrid field is sized for the particles of its own bodies.
-function _build_model_grid(contact::AbstractContact, setup::SimulationSetup, N, origin, bodies_data, all_positions)
+# algorithm gets a MultiFieldGrid: one grid of `grid_type` per body, all with the
+# same nodes (node (i, j, k) is the same point in every field); a SparseGrid
+# field is sized for the particles of its own body.
+function _build_model_grid(contact::AbstractContact, setup::SimulationSetup, origin, N, part_data, set_body,
+                           n_bodies::Val)
     if !needs_fields(contact)
-        isnothing(setup.contact_groups) ||
-            throw(ArgumentError("contact_groups needs a contact algorithm, e.g. contact = BardenhagenContact()"))
-        return _build_grid(setup.grid_type, setup, N, origin, all_positions)
+        return _build_grid(setup.grid_type, setup, origin, N, reduce(vcat, map(d -> d.pos, part_data)))
     end
-    set_field = contact_fields(setup.contact_groups, length(bodies_data))
-    fields = map(1:maximum(set_field)) do f
-        positions = reduce(vcat, [d.pos for (d, s) in zip(bodies_data, set_field) if s == f])
-        _build_grid(setup.grid_type, setup, N, origin, positions)
-    end
-    return MultiFieldGrid(Tuple(fields), set_field; mass_gradient = needs_mass_gradient(contact))
+    fields = ntuple(f -> _build_grid(setup.grid_type, setup, origin, N, _positions_of(part_data, set_body, f)), n_bodies)
+    return MultiFieldGrid(fields, set_body; mass_gradient = needs_mass_gradient(contact))
 end
 
-# FractureContact: K = 1 + split + dust fields per group (group-major). The base
-# field is sized for the group, the crack side and dust fields start empty (a
-# SparseGrid field grows its pool on demand). set_field: base field of every body.
-function _build_model_grid(contact::FractureContact, setup::SimulationSetup, N, origin, bodies_data, all_positions)
+# FractureContact: K = 1 + split + dust fields per body (body-major). The base
+# field is sized for the body, the crack side and dust fields start empty (a
+# SparseGrid field grows its pool on demand). set_field: base field of every set.
+function _build_model_grid(contact::FractureContact, setup::SimulationSetup, origin, N, part_data, set_body,
+                           ::Val{n_bodies}) where {n_bodies}
     n_stencil = length(get_support_offsets(setup.shapefunction)[1])^3
     (contact.split | contact.dust) && n_stencil > 32 &&
         throw(ArgumentError("FractureContact: the field mask holds 32 stencil nodes (2 bits each in a UInt64), " *
                             "$(nameof(typeof(setup.shapefunction))) has $n_stencil"))
-    groups = contact_fields(setup.contact_groups, length(bodies_data))
-    K      = fields_per_group(contact)
-    no_positions = similar(all_positions, 0)
-    fields = map(1:maximum(groups) * K) do f
-        g, slot = (f - 1) ÷ K + 1, (f - 1) % K
-        positions = slot == 0 ? reduce(vcat, [d.pos for (d, s) in zip(bodies_data, groups) if s == g]) : no_positions
-        _build_grid(setup.grid_type, setup, N, origin, positions)
+    K = fields_per_group(contact)
+    no_positions = similar(first(part_data).pos, 0)
+    fields = ntuple(n_bodies * K) do f
+        b, slot = (f - 1) ÷ K + 1, (f - 1) % K
+        positions = slot == 0 ? _positions_of(part_data, set_body, b) : no_positions
+        _build_grid(setup.grid_type, setup, origin, N, positions)
     end
-    set_field = map(g -> (g - 1) * K + 1, groups)
-    return MultiFieldGrid(Tuple(fields), set_field; mass_gradient = needs_mass_gradient(contact))
+    set_field = map(b -> (b - 1) * K + 1, set_body)
+    return MultiFieldGrid(fields, set_field; mass_gradient = needs_mass_gradient(contact))
 end
 
 
+# ---------------------------------------------------------------------------- #
+#                                    Checks                                    #
+# ---------------------------------------------------------------------------- #
+function _check_setup(setup::SimulationSetup)
+    setup.domain isa OpenDomain && needs_walls(setup.boundary_condition) &&
+        throw(ArgumentError("$(nameof(typeof(setup.boundary_condition))) needs walls: use domain = BoxDomain(lo, hi)"))
+    setup.domain isa OpenDomain && setup.grid_type <: DenseGrid &&
+        throw(ArgumentError("a DenseGrid needs a BoxDomain: use domain = BoxDomain(lo, hi) or grid_type = SparseGrid"))
+    return nothing
+end
+
 # With heating the transfer losses go into the internal energy. Materials without
 # one cannot take them up: the heat of their particles is lost (as without heating).
-function _check_transfer_setup(transfer::AbstractTransfer, spline, bodies)
+function _check_transfer_setup(transfer::AbstractTransfer, spline, part_data)
     check_transfer(transfer, spline)
     transfer_heating(transfer) || return nothing
-    for body in bodies
-        has_internal_energy(body.material) ||
-            @warn "$(typeof(transfer).name.name)(heating=true): $(nameof(typeof(body.material))) has no internal energy, the transfer heat of its particles is lost."
+    foreach(part_data) do d
+        has_internal_energy(d.material) ||
+            @warn "$(nameof(typeof(transfer)))(heating=true): $(nameof(typeof(d.material))) has no internal energy, the transfer heat of its particles is lost."
     end
     return nothing
 end
 
+
 # ---------------------------------------------------------------------------- #
 #                                 Model builder                                #
 # ---------------------------------------------------------------------------- #
-function build_mpm_model(bodies::Tuple, setup::SimulationSetup{G, P, BC, EF, SF, B, T}) where {G, T, P<:AbstractParticleSet, BC<:AbstractBoundaryCondition, EF<:AbstractExternalForce, SF<:AbstractShapeFunction, B}
-    particle_spacing = setup.dx / setup.ppc_1d
+"""
+    build_mpm_model(bodies, setup) -> MPMModel
 
-    all_positions = SVector{3, T}[]
+Fills the bodies with particles (one particle set per part), builds the grid of
+the domain, scatters the initial state to the grid and does the initial half
+kick. With a contact algorithm every body is one contact group.
+"""
+function build_mpm_model(bodies::Tuple{Vararg{Body}}, setup::SimulationSetup{G, BC, EF, SF, B, T}) where {G, BC, EF, SF, B, T}
+    _check_setup(setup)
+    spacing = setup.dx / setup.ppc_1d
 
-    bodies_data = map(bodies) do body
-        pos, vel, mass, vol = generate_particles(body.shape, particle_spacing, body.material.ρ, body.velocity, body.rot_vector)
-        return (pos=pos, vel=vel, mass=mass, vol=vol, affine=initial_affine_matrix(body), material=body.material)
-    end
+    # particles of every part, one particle set per part (CPU)
+    body_data = map(body -> body_particles(body, spacing, T), bodies)
+    part_data = _flatten(body_data)
+    set_body  = _flatten(map((d, b) -> map(Returns(b), d), body_data, tuple_indices(body_data)))
+    _check_transfer_setup(setup.transfer, setup.shapefunction, part_data)
 
-    # Positionen für die Bounding Box sammeln
-    for data in bodies_data
-        append!(all_positions, data.pos)
-    end
+    # grid nodes of the domain and of the initial particles
+    pmin, pmax = bounding_box(reduce(vcat, map(d -> d.pos, part_data)))
+    origin, N  = grid_nodes(domain_to(T, setup.domain), setup.dx, pmin, pmax, setup.shapefunction)
+    grid_fields = _build_model_grid(setup.contact, setup, origin, N, part_data, set_body, Val(length(bodies)))
 
-    # Grid geometry (for an OpenDomain only the origin matters)
-    min_corner, max_corner = bounding_box(all_positions)
-    grid_length = max_corner - min_corner .+ particle_spacing
-
-    margin_lo = setup.padding .+ setup.buffer_width
-    margin_hi = setup.padding .+ setup.buffer_width_hi
-
-    N = SVector{3, Int}(ceil.(Int, grid_length ./ setup.dx)) .+ margin_lo .+ margin_hi
-    origin = min_corner .- margin_lo * setup.dx .- T(0.5) * particle_spacing
-
-    grid_fields = _build_model_grid(setup.contact, setup, N, origin, bodies_data, all_positions)
-    
-    # Create Particle Sets (+ device copies of the data needed for the initial P2G)
+    # particle sets (+ device copies of the data needed for the initial P2G)
     particle_counter = UInt32(1)
     rng = Random.Xoshiro(setup.seed)
-    built = map(bodies_data) do data
+    built = map(part_data) do data
         mat_state_type = typeof(initial_material_state(data.material))
         n_p = length(data.pos)
-        V_body = sum(data.vol)
 
-        # States of all particles of the body at once (e.g. Grady-Kipp flaws are distributed
-        # over the whole body). The returned material carries the sampled data of THIS body.
-        material, states = initial_material_states(data.material, rng, n_p, V_body)
+        # States of all particles of the part at once (e.g. Grady-Kipp flaws are distributed
+        # over the whole part). The returned material carries the sampled data of THIS part.
+        material, states = initial_material_states(data.material, rng, n_p, sum(data.vol))
 
-        # Lokale Arrays pro Body auf CPU
         particle_vector = Vector{Particle{T, mat_state_type}}(undef, n_p)
-
         @inbounds for i in 1:n_p
-            state_i = states[i]
             particle_vector[i] = Particle(
-                id=particle_counter,
-                pos=data.pos[i],
-                mass=data.mass[i],
-                V0=data.vol[i],
-                mat_state=state_i,
-                wave_speed=T(soundspeed(material, state_i) + norm(data.vel[i])),  # initial CFL
+                id         = particle_counter,
+                pos        = data.pos[i],
+                mass       = data.mass[i],
+                V0         = data.vol[i],
+                mat_state  = states[i],
+                wave_speed = T(soundspeed(material, states[i]) + norm(data.vel[i])),  # initial CFL
             )
             particle_counter += UInt32(1)
         end
 
-        # arrays inside the material (flaws) go to the backend as well. adapt(backend, x)
-        # (KernelAbstractions) walks the nested structs (Adapt.@adapt_structure) and
-        # converts every array to the array type of the backend.
-        material_dev = adapt(setup.backend, material)
-        particle_set = setup.particle_set_type(particle_vector, material_dev, setup.backend)
+        # arrays inside the material (flaws) go to the backend as well: adapt(backend, x)
+        # walks the nested structs (Adapt.@adapt_structure) and converts every array
+        particle_set = SoAParticleSet(particle_vector, adapt(setup.backend, material), setup.backend;
+                                      buffer = setup.particle_buffer)
 
         return (
             set    = particle_set,
@@ -227,31 +195,30 @@ function build_mpm_model(bodies::Tuple, setup::SimulationSetup{G, P, BC, EF, SF,
     particle_sets = map(b -> b.set, built)
     # FractureContact: per-particle fields (a new name: `grid` is captured below, no reassignment)
     grid = attach_fracture(setup.contact, grid_fields, particle_sets)
-    _check_transfer_setup(setup.transfer, setup.shapefunction, bodies)
 
-    # Initial P2G (SparseGrid: activates its tiles first and swaps them to the read state;
-    # MultiFieldGrid: every body into its own field)
+    # Initial P2G (SparseGrid: activates its tiles first; MultiFieldGrid: every part
+    # into the field of its body)
     prepare_initial_p2g!(grid, particle_sets, setup.shapefunction)
     foreach(built, tuple_indices(built)) do b, s
         initial_p2g!(grid, s, b.pos, b.vel, b.affine, b.mass, setup.shapefunction)
     end
     external_force = init_external_force(setup.external_force, grid)
     apply_external_forces!(external_force, grid, zero(T))
-    
-    model =  MPMModel(
-        particle_sets = particle_sets, 
-        grid = grid, 
-        boundary_condition = setup.boundary_condition, 
-        external_force = external_force, 
-        shapefunction = setup.shapefunction, 
-        transfer = setup.transfer,
-        contact = setup.contact,
-        backend = setup.backend,
-        t = zero(T), 
-        dt_previous = zero(T),      # the Float64 default 0.0 of MPMModel fails for T = Float32
-        t_max = setup.t_max, 
-        dt_max =setup.dt_max,
-        cfl_number = setup.cfl_number
+
+    model = MPMModel(
+        particle_sets      = particle_sets,
+        grid               = grid,
+        boundary_condition = setup.boundary_condition,
+        external_force     = external_force,
+        shapefunction      = setup.shapefunction,
+        transfer           = setup.transfer,
+        contact            = setup.contact,
+        backend            = setup.backend,
+        t                  = zero(T),
+        dt_previous        = zero(T),      # the Float64 default 0.0 of MPMModel fails for T = Float32
+        t_max              = setup.t_max,
+        dt_max             = setup.dt_max,
+        cfl_number         = setup.cfl_number,
     )
 
     # -- initial dt/2 kick --

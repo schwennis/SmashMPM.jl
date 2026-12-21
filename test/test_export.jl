@@ -8,14 +8,15 @@ using HDF5
 using JLD2
 
 function export_models()
-    solid  = Basalt(Float64; eos = :murnaghan, elasticity = :hypoelastic, damage = :no_damage)
+    solid  = Basalt(Float64; eos = MurnaghanEOS, elasticity = HypoElasticity, damage = NoDamage)
     neo    = NeoHookean(ρ = 1000.0, E = 1e6, ν = 0.3)
-    bodies = (Body(Sphere(0.3, V3(-0.4, 0, 0)), V3(1, 0, 0), V3(0, 0, 5), solid),
-              Body(Sphere(0.3, V3(0.4, 0.1, 0)), V3(-1, 0, 0), zero(V3), neo))
+    bodies = (Body(Part(Sphere(radius = 0.3, center = V3(-0.4, 0, 0)), solid); velocity = V3(1, 0, 0), angular_velocity = V3(0, 0, 5)),
+              Body(Part(Sphere(radius = 0.3, center = V3(0.4, 0.1, 0)), neo); velocity = V3(-1, 0, 0)))
+    box    = BoxDomain((-1, -0.7, -0.7), (1, 0.8, 0.7))
     setup(; kw...) = SimulationSetup(dx = 0.1, t_max = 1.0; kw...)
-    models = (dense = build_mpm_model(bodies, setup()),
+    models = (dense = build_mpm_model(bodies, setup(grid_type = DenseGrid, domain = box)),
               open  = build_mpm_model(bodies, setup(grid_type = SparseGrid)),
-              box   = build_mpm_model(bodies, setup(grid_type = SparseGrid, domain = FittedBox())))
+              box   = build_mpm_model(bodies, setup(grid_type = SparseGrid, domain = box)))
     foreach(m -> run!(m, 3), models)
     return models
 end
@@ -30,7 +31,7 @@ xmf(path) = read(replace(path, ".h5" => ".xmf"), String)
 
     @testset "particle sets" begin
         model = models.open
-        path  = write_output(HDF5Exporter(output_dir = dir, filename_prefix = "p_"), model, 7)
+        path  = write_output(HDF5Exporter(interval = 1.0, output_dir = dir, filename_prefix = "p_"), model, 7)
         @test h5attr(path, "/", "step") == 7 && h5attr(path, "/", "time") == model.t
         @test h5attr(path, "particles", "n_sets") == 2
 
@@ -60,7 +61,7 @@ xmf(path) = read(replace(path, ".h5" => ".xmf"), String)
     @testset "grid nodes ($name)" for name in keys(models)
         model = models[name]
         g     = model.grid
-        path  = write_output(HDF5Exporter(output_dir = dir, filename_prefix = "g$(name)_", export_grid = true,
+        path  = write_output(HDF5Exporter(interval = 1.0, output_dir = dir, filename_prefix = "g$(name)_", export_grid = true,
                                           grid_fields = :all), model, 1)
         d     = h5read_all(path, "grid")
         n     = h5attr(path, "grid", "n_nodes")
@@ -77,20 +78,20 @@ xmf(path) = read(replace(path, ".h5" => ".xmf"), String)
         else
             @test n <= S.TILE_VOLUME * g.n_active_read                 # active tiles only, no dense box
         end
-        if g isa SparseGrid && g.domain isa BoxDomain                  # boundary tiles stick out, their nodes not
-            @test all(g.domain.lo .<= vec(minimum(ijk; dims = 2))) && all(vec(maximum(ijk; dims = 2)) .<= g.domain.hi)
+        if g isa SparseGrid && g.nodes isa S.IndexBox                # boundary tiles stick out, their nodes not
+            @test all(g.nodes.lo .<= vec(minimum(ijk; dims = 2))) && all(vec(maximum(ijk; dims = 2)) .<= g.nodes.hi)
         end
         @test occursin("<Grid Name=\"MPM_Grid\"", xmf(path))
     end
 
     @testset "field selection" begin
         model = models.dense
-        path  = write_output(HDF5Exporter(output_dir = dir, filename_prefix = "sel_", particle_fields = (:mass,),
+        path  = write_output(HDF5Exporter(interval = 1.0, output_dir = dir, filename_prefix = "sel_", particle_fields = (:mass,),
                                           export_grid = true, grid_fields = (:mass,)), model, 2)
         @test Set(keys(h5read_all(path, "particles/ParticleSet1"))) == Set(["position", "mass"])
         @test Set(keys(h5read_all(path, "grid"))) == Set(["position", "mass", "origin", "dx"])
 
-        path = write_output(HDF5Exporter(output_dir = dir, filename_prefix = "ms_",
+        path = write_output(HDF5Exporter(interval = 1.0, output_dir = dir, filename_prefix = "ms_",
                                          particle_fields = ("mat_state/eos_state", :von_mises)), model, 3)
         d    = h5open(f -> Set(keys(f["particles/ParticleSet1"])), path)
         @test d == Set(["position", "von_mises", "mat_state"])
@@ -98,8 +99,9 @@ xmf(path) = read(replace(path, ".h5" => ".xmf"), String)
         @test !occursin("ParticleSet1/velocity", xmf(path))
 
         # typos fail when the exporter is created, not at the first output
-        @test_throws ArgumentError HDF5Exporter(particle_fields = (:stres,))
-        @test_throws ArgumentError HDF5Exporter(grid_fields = (:stress,))
+        @test_throws ArgumentError HDF5Exporter(interval = 1.0, particle_fields = (:stres,))
+        @test_throws ArgumentError HDF5Exporter(interval = 1.0, grid_fields = (:stress,))
+        @test_throws ArgumentError HDF5Exporter(interval = 0.0)
     end
     rm(dir; recursive = true, force = true)
 end
@@ -109,7 +111,7 @@ end
     model = colliding_blocks(; grid_type = G, contact = BardenhagenContact(μ = 0.3))
     run!(model, 20)
     dir  = mktempdir()
-    path = write_output(HDF5Exporter(output_dir = dir, filename_prefix = "c_", export_grid = true,
+    path = write_output(HDF5Exporter(interval = 1.0, output_dir = dir, filename_prefix = "c_", export_grid = true,
                                      grid_fields = :all), model, 4)
     g    = model.grid
     @test h5attr(path, "grid", "n_fields") == 2 && h5attr(path, "grid", "type") == "MultiFieldGrid"
@@ -135,7 +137,7 @@ end
     model = colliding_blocks(; grid_type = SparseGrid, contact = FractureContact(μ_body = 0.3))
     run!(model, 10)
     dir  = mktempdir()
-    path = write_output(HDF5Exporter(output_dir = dir, filename_prefix = "f_", export_grid = true), model, 1)
+    path = write_output(HDF5Exporter(interval = 1.0, output_dir = dir, filename_prefix = "f_", export_grid = true), model, 1)
     @test h5attr(path, "grid", "n_fields") == 6
     for (i, ps) in enumerate(model.particle_sets)
         v, _ = S.extract_velocities(model.grid, ps, model.shapefunction, i)
@@ -151,7 +153,7 @@ end
     for contact in (NoContact(), BardenhagenContact(μ = 0.3))
         model    = colliding_blocks(; transfer = PolyPIC(), grid_type = SparseGrid, contact)
         run!(model, 5)
-        path     = write_output(S.JLD2Exporter(output_dir = dir, filename_prefix = "snap_"), model, 5)
+        path     = write_output(JLD2Exporter(interval = 1.0, output_dir = dir, filename_prefix = "snap_"), model, 5)
         restored = JLD2.load(path, "model")
         run!(model, 5)
         run!(restored, 5)

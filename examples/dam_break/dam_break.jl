@@ -1,24 +1,25 @@
 using SmashMPM
 using StaticArrays
-using KernelAbstractions: CPU, Backend
+using KernelAbstractions: CPU
 
 
-backend_to_use = :cpu
-# const backend_to_use = :cuda
+# ---------------------------------------------------------------------------- #
+#                                    Backend                                   #
+# ---------------------------------------------------------------------------- #
+const USE_CUDA = false     # true: CUDA GPU (needs CUDA.jl)
 
-T = Float64 # Backend independent precision
-
-
-if backend_to_use === :cuda
+if USE_CUDA
     println("Using CUDA backend...")
-    using CUDA  # Import CUDA only if using CUDABackend
+    using CUDA
     CUDA.set_runtime_version!(local_toolkit=true)   # true if local CUDA toolkit is installed, false if using system CUDA
     CUDA.allowscalar(false)
-    BACKEND = CUDABackend()
+    const BACKEND = CUDABackend()
 else
     println("Using CPU backend using $(Threads.nthreads()) threads...")
-    BACKEND = CPU()
+    const BACKEND = CPU()
 end
+
+const T = Float64 # Backend independent precision
 
 
 # ---------------------------------------------------------------------------- #
@@ -47,7 +48,6 @@ const INITIAL_SEPARATION = T(2.0)       # m, distance between water column and c
 # ---------------------------------------------------------------------------- #
 const DX = T(0.08)                       # m, DX = 0.02 would be ≈ 25 million water particles
 const PPC_1D = 2
-const PADDING = CLAMPED_CELLS + 2
 const CFL_NUMBER = T(0.4)
 const DT_MAX = T(1e-3)
 const T_MAX = T(4.0)                   # s, the front hits the column after ≈ 0.5 s
@@ -63,11 +63,11 @@ const EXPORT_GRID = false
 const WATER_SOUNDSPEED = 10 * sqrt(2 * GRAVITY * WATER_SIZE_Z)  # m/s
 const WATER_DENSITY = T(1000.0)         # kg/m^3
 
-# Weakly compressible water without shear strength (not exported by SmashMPM, hence the prefix)
+# Weakly compressible water without shear strength
 const WATER_EOS = MurnaghanEOS(WATER_DENSITY, WATER_DENSITY * WATER_SOUNDSPEED^2, T(7), T(1))
 const WATER_ELASTICITY = HypoElasticity(zero(T))
 const WATER_MATERIAL = SolidMaterial(; eos=WATER_EOS, elasticity=WATER_ELASTICITY,
-                                     plasticity=SmashMPM.NullPlasticity(), damage=SmashMPM.NoDamage(),
+                                     plasticity=NullPlasticity(), damage=NoDamage(),
                                      viscosity=BulkViscosity(), ρ=WATER_DENSITY)
 
 # Stiff column, the water pressure is of the order of 1e4 Pa (E = 2e7 Pa: deflection of a few cm)
@@ -84,7 +84,7 @@ const COLUMN_X_MAX = WATER_SIZE_X + INITIAL_SEPARATION + COLUMN_WIDTH
 @assert COLUMN_WIDTH <= TANK_SIZE_Y "The column must fit into the tank."
 @assert COLUMN_WIDTH >= 2 * DX "COLUMN_WIDTH must be at least 2 * DX to avoid numerical issues."
 @assert INITIAL_SEPARATION >= 2 * DX "INITIAL_SEPARATION must be at least 2 * DX to avoid numerical issues."
-@assert 0 < CLAMPED_CELLS < PADDING "CLAMPED_CELLS must be positive and smaller than PADDING."
+@assert CLAMPED_CELLS > 0 "CLAMPED_CELLS must be positive."
 
 
 # ---------------------------------------------------------------------------- #
@@ -93,16 +93,15 @@ const COLUMN_X_MAX = WATER_SIZE_X + INITIAL_SEPARATION + COLUMN_WIDTH
 println("Creating bodies...")
 
 # Water column in the corner x = y = z = 0 of the tank, spanning the full width
-water_center = SVector{3, T}(WATER_SIZE_X / 2, WATER_SIZE_Y / 2, WATER_SIZE_Z / 2)
-water_shape = RectangularPrism(WATER_SIZE_X, WATER_SIZE_Y, WATER_SIZE_Z, water_center, zero(SVector{3, T}))
-water_body = Body(water_shape, zero(SVector{3, T}), zero(SVector{3, T}), WATER_MATERIAL)
+water_shape = RectangularPrism(width = WATER_SIZE_X, height = WATER_SIZE_Y, depth = WATER_SIZE_Z,
+                               center = (WATER_SIZE_X / 2, WATER_SIZE_Y / 2, WATER_SIZE_Z / 2))
+water_body = Body(Part(water_shape, WATER_MATERIAL))
 
-# Column, centered in y. It reaches CLAMPED_CELLS cells into the floor and into the top wall of the
-# grid (padding nodes have zero momentum), which clamps both ends.
-column_height = TANK_SIZE_Z + 2 * CLAMPED_CELLS * DX
-column_center = SVector{3, T}(WATER_SIZE_X + INITIAL_SEPARATION + COLUMN_WIDTH / 2, TANK_SIZE_Y / 2, TANK_SIZE_Z / 2)
-column_shape = RectangularPrism(COLUMN_WIDTH, COLUMN_WIDTH, column_height, column_center, zero(SVector{3, T}))
-column_body = Body(column_shape, zero(SVector{3, T}), zero(SVector{3, T}), COLUMN_MATERIAL)
+# Column, centered in y. It reaches CLAMPED_CELLS cells into the floor and into the top wall
+# (nodes outside the tank have zero momentum), which clamps both ends.
+column_shape = RectangularPrism(width = COLUMN_WIDTH, height = COLUMN_WIDTH, depth = TANK_SIZE_Z + 2 * CLAMPED_CELLS * DX,
+                                center = (WATER_SIZE_X + INITIAL_SEPARATION + COLUMN_WIDTH / 2, TANK_SIZE_Y / 2, TANK_SIZE_Z / 2))
+column_body = Body(Part(column_shape, COLUMN_MATERIAL))
 
 bodies = (water_body, column_body)
 
@@ -110,25 +109,16 @@ bodies = (water_body, column_body)
 # ---------------------------------------------------------------------------- #
 #                                    Domain                                    #
 # ---------------------------------------------------------------------------- #
-# The grid is fitted around the bodies (FittedBox), the walls lie `PADDING` nodes behind the outermost
-# particles plus the buffer.
-#   x: no buffer at the lower side, so the water touches the wall at x = 0. Behind the column the
-#      empty space is added via BUFFER_WIDTH_HI.
-#   y: the water spans the full width and touches both walls.
-#   z: the column reaches CLAMPED_CELLS cells beyond floor and top. The negative buffer moves the
-#      wall back to the end of the column, so the floor is at z = 0 and the top wall at z = TANK_SIZE_Z.
-const BUFFER_WIDTH = SVector{3, Int}(0, 0, -CLAMPED_CELLS)
-const BUFFER_WIDTH_HI = SVector{3, Int}(
-    round(Int, (TANK_SIZE_X - COLUMN_X_MAX) / DX),
-    0,
-    -CLAMPED_CELLS,
-)
+# The tank: walls (NoSlipBoundary) at the faces of the box. The water touches the walls at
+# x = 0, y = 0 and y = TANK_SIZE_Y; the column reaches into floor and top.
+const TANK = BoxDomain((0, 0, 0), (TANK_SIZE_X, TANK_SIZE_Y, TANK_SIZE_Z))
 
 
 # ---------------------------------------------------------------------------- #
 #                                   Exporter                                   #
 # ---------------------------------------------------------------------------- #
 exporter = HDF5Exporter(
+    interval=T(T_MAX / N_EXPORTS),
     output_dir=joinpath(@__DIR__, "output"),
     filename_prefix="dam_break",
     write_xdmf=true,
@@ -140,19 +130,14 @@ exporter = HDF5Exporter(
 println("Setting up simulation...")
 sim_setup = SimulationSetup(
     dx                      = DX,
+    domain                  = TANK,
     grid_type               = SparseGrid,
-    padding                 = PADDING,
-    buffer_width            = BUFFER_WIDTH,
-    buffer_width_hi         = BUFFER_WIDTH_HI,
-    domain                  = FittedBox(),
     cfl_number              = CFL_NUMBER,
     t_max                   = T_MAX,
     dt_max                  = DT_MAX,
     ppc_1d                  = PPC_1D,
-    exporter                = exporter,
-    export_time_interval    = T(T_MAX / N_EXPORTS),
     boundary_condition      = NoSlipBoundary(),
-    external_force          = ConstantGravity(SVector{3, T}(0.0, 0.0, -GRAVITY)),
+    external_force          = ConstantGravity((0, 0, -GRAVITY)),
     backend                 = BACKEND,
 )
 
@@ -162,14 +147,14 @@ N_water = length(model.particle_sets[1].particles)
 N_total = sum(length(ps.particles) for ps in model.particle_sets)
 
 println("Simulation set up with $(length(bodies)) bodies.")
-println("Water particles: $N_water, total number of particles: $N_total\nGrid dimensions: $(size(model.grid.state_read))")
+println("Water particles: $N_water, total number of particles: $N_total")
 println("Simulation time: $T_MAX s, Time step limit: $DT_MAX s, CFL number: $CFL_NUMBER, water sound speed: $(round(WATER_SOUNDSPEED, digits=1)) m/s")
 
 
 # ---------------------------------------------------------------------------- #
 #                                     Run                                      #
 # ---------------------------------------------------------------------------- #
-solve!(model, sim_setup)
+solve!(model, exporter)
 
 
 println("Simulation complete. Exported data to $(exporter.output_dir).")

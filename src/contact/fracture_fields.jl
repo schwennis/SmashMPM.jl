@@ -565,9 +565,9 @@ function _grid_reset!(grid::MultiFieldGrid, fr::FractureFields, particle_sets, s
     return nothing
 end
 
-_reset_dust!(field::DenseGrid, particle_sets, spline, in_group) = grid_reset!(field)
+_reset_dust!(field::DenseGrid, particle_sets, spline, in_group) = swap_states!(field)
 function _reset_dust!(field::SparseGrid, particle_sets, spline, in_group)
-    grid_reset!(field)
+    swap_states!(field)
     activate_tiles!(field) do map
         foreach(particle_sets, in_group) do ps, use
             use && register_tiles!(map, field, ps.particles.pos, spline, ACTIVATION_MARGIN,
@@ -577,9 +577,9 @@ function _reset_dust!(field::SparseGrid, particle_sets, spline, in_group)
     return nothing
 end
 
-_reset_split!(field::DenseGrid, base, d_read, c) = grid_reset!(field)
+_reset_split!(field::DenseGrid, base, d_read, c) = swap_states!(field)
 function _reset_split!(field::SparseGrid, base::SparseGrid, d_read, c)
-    grid_reset!(field)
+    swap_states!(field)
     n = base.n_active_read
     D_split = eltype(d_read.mD)(c.D_split)
     activate_tiles!(field) do map
@@ -591,16 +591,6 @@ function _reset_split!(field::SparseGrid, base::SparseGrid, d_read, c)
     end
     return nothing
 end
-
-# grid_reset!(grid) alone: swap the damage buffers with the base fields
-function _reset_fracture!(fr::FractureFields, grid::MultiFieldGrid)
-    fr.contact.split || return nothing
-    for g in 1:n_groups(fr)
-        _swap_damage!(fr, g, grid.fields[_base_field(fr, g)], Colon())   # clear all (rarely used)
-    end
-    return nothing
-end
-
 
 # ---------------------------------------------------------------------------- #
 #                                   Contact                                    #

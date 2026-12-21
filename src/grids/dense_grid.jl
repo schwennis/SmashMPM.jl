@@ -1,82 +1,39 @@
 # ---------------------------------------------------------------------------- #
 #                                  Dense Grid                                  #
 # ---------------------------------------------------------------------------- #
-mutable struct DenseGrid{T, S <: AbstractArray}<:AbstractGrid
+mutable struct DenseGrid{T, S <: AbstractArray, D <: AbstractDomain} <: AbstractGrid
     state_read::S           # StructArray of GridNodes (from previous time step)
     state_write::S          # StructArray of GridNodes (for current time step)
 
-    padding::Int            # Padding width
+    domain::D               # physical domain (walls of the boundary conditions)
 
-    origin::SVector{3, T}   # Space Coordinates of the grid origin (1,1,1)
-    inv_dx::T               # Inverse of grid spacing dx
+    origin::SVector{3, T}   # position of node (1, 1, 1)
+    inv_dx::T               # 1 / node spacing
 end
 
 
-function _allocate_grid_state(backend, ::Type{T}, N::SVector{3,Int}) where {T}
-    dims = (N[1], N[2], N[3])
-
-    # Fill on CPU
-    mass = zeros(T, dims)
-    mom_x = zeros(T, dims)
-    mom_y = zeros(T, dims)
-    mom_z = zeros(T, dims)
-    force_x = zeros(T, dims)
-    force_y = zeros(T, dims)
-    force_z = zeros(T, dims)
-    e_mix = zeros(T, dims)
-
-
-    # Named tuple to make single momentum components available via grid.state_write.momentum.x, .y, .z
-    momentum = StructArray{SVector{3,T}}((
-        x=_to_backend(backend, mom_x), 
-        y=_to_backend(backend, mom_y), 
-        z=_to_backend(backend, mom_z)
-    ))
-    force = StructArray{SVector{3,T}}((
-        x=_to_backend(backend, force_x),
-        y=_to_backend(backend, force_y),
-        z=_to_backend(backend, force_z),
-    ))
-    return StructArray{GridNode{T}}((
-        mass=_to_backend(backend, mass), 
-        momentum=momentum, 
-        force=force,
-        e_mix=_to_backend(backend, e_mix)
-    ))
+function _allocate_grid_state(backend, ::Type{T}, dims::Tuple) where {T}
+    new_field() = _to_backend(backend, zeros(T, dims))
+    # momentum and force as StructArrays of SVectors: components via .x, .y, .z
+    momentum = StructArray{SVector{3, T}}((x = new_field(), y = new_field(), z = new_field()))
+    force    = StructArray{SVector{3, T}}((x = new_field(), y = new_field(), z = new_field()))
+    return StructArray{GridNode{T}}((mass = new_field(), momentum = momentum, force = force, e_mix = new_field()))
 end
 
-function DenseGrid(dx::T, N::SVector{3,Int}, origin::SVector{3,T}, padding::Int=2,
-                    backend=CPU()) where {T}
-    inv_dx = one(T) / dx
+"""
+    DenseGrid(dx, origin, N, domain; backend = CPU())
 
-    state_read = _allocate_grid_state(backend, T, N)
-    state_write = _allocate_grid_state(backend, T, N)
-
-    return DenseGrid{T, typeof(state_read)}(state_read, state_write, padding, origin, inv_dx)
+Dense grid of N[1] × N[2] × N[3] nodes, node (1, 1, 1) at `origin`.
+`build_mpm_model` chooses `origin` and `N` from the domain (`grid_nodes`).
+"""
+function DenseGrid(dx::T, origin::SVector{3, T}, N::SVector{3, Int}, domain::AbstractDomain;
+                   backend = CPU()) where {T}
+    state_read  = _allocate_grid_state(backend, T, Tuple(N))
+    state_write = _allocate_grid_state(backend, T, Tuple(N))
+    return DenseGrid(state_read, state_write, domain_to(T, domain), origin, one(T) / dx)
 end
+DenseGrid(dx, origin, ::Nothing, ::OpenDomain; kw...) =
+    throw(ArgumentError("a DenseGrid needs a BoxDomain (use a SparseGrid for an OpenDomain)"))
 
-
-function grid_reset!(grid::DenseGrid{T, S}) where {T, S}
-    grid.state_read, grid.state_write = grid.state_write, grid.state_read
-
-    # reset grid_new for the next iteration
-    fill!(grid.state_write.mass, zero(T))
-    fill!(grid.state_write.momentum.x, zero(T))
-    fill!(grid.state_write.momentum.y, zero(T))
-    fill!(grid.state_write.momentum.z, zero(T))
-    fill!(grid.state_write.force.x, zero(T))
-    fill!(grid.state_write.force.y, zero(T))
-    fill!(grid.state_write.force.z, zero(T))
-    fill!(grid.state_write.e_mix, zero(T))
-end
-
-
-function grid_kick!(grid::DenseGrid, dt_kick)
-    state = grid.state_write
-
-    state.momentum.x .+= dt_kick .* state.force.x
-    state.momentum.y .+= dt_kick .* state.force.y
-    state.momentum.z .+= dt_kick .* state.force.z
-
-    return nothing
-end
+"""Arrays of the write state that hold data (DenseGrid: all of them)."""
+@inline active_view(grid::DenseGrid, field) = field

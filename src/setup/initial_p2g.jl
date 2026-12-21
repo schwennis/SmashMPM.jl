@@ -4,7 +4,8 @@
 # Scatters mass and momentum (no stress yet) of the initial particle state into
 # grid.state_write. One kernel for all grid types via the grid access interface
 # (src/grids/grid_access.jl). On a SparseGrid the write tiles must have been
-# activated before (prepare_initial_p2g!); finalize_initial_p2g! swaps write -> read.
+# activated before (prepare_initial_p2g!). build_mpm_model kicks the result and
+# swaps it into the read state with grid_reset!.
 @inline function initial_p2g_particle!(p_idx, grid, positions, velocities, affine, masses,
                                        origin, inv_dx, spline)
     pos  = positions[p_idx]
@@ -73,16 +74,14 @@ end
 
 
 # ---------------------------------------------------------------------------- #
-#                       Preparation / finalization per grid                    #
+#                             Preparation per grid                             #
 # ---------------------------------------------------------------------------- #
-# DenseGrid: initial_p2g! writes into state_write, afterwards read and write states are swapped
+# DenseGrid: initial_p2g! writes into state_write, nothing to prepare
 prepare_initial_p2g!(::DenseGrid, particle_sets, spline, selected = all_sets(particle_sets)) = nothing
-finalize_initial_p2g!(grid::DenseGrid, particle_sets, spline) = grid_reset!(grid)
 
-# SparseGrid: activate the write tiles, scatter into them, then swap them to read
+# SparseGrid: activate the write tiles to scatter into
 prepare_initial_p2g!(grid::SparseGrid, particle_sets, spline, selected = all_sets(particle_sets)) =
     (activate_tiles!(grid, particle_sets, spline, selected); nothing)
-finalize_initial_p2g!(grid::SparseGrid, particle_sets, spline) = grid_reset!(grid, particle_sets, spline)
 
 # MultiFieldGrid: every field with its own particle sets; the mass gradient
 # buffers must cover the (possibly grown) write pools
@@ -94,4 +93,3 @@ function prepare_initial_p2g!(grid::MultiFieldGrid, particle_sets, spline)
     _fit_fracture!(grid.fracture, grid)
     return nothing
 end
-finalize_initial_p2g!(grid::MultiFieldGrid, particle_sets, spline) = grid_reset!(grid, particle_sets, spline)

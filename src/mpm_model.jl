@@ -36,7 +36,7 @@ function model_to_cpu(model::MPMModel)
 
     cpu_particle_sets = map(model.particle_sets) do p_set
         SoAParticleSet(
-            adapt(Array, p_set.particles), 
+            adapt(Array, p_set.particles),
             adapt(Array, p_set.particles_buffer),
             adapt(Array, p_set.material)
         )
@@ -87,7 +87,7 @@ function grid_to_cpu(grid::SparseGrid)
         grid.n_active_read,
         grid.n_active_write,
         grid.domain,
-        grid.padding,
+        grid.nodes,
         grid.origin,
         grid.inv_dx
     )
