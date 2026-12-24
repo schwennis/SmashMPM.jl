@@ -48,6 +48,8 @@ end
 Smallest stop time `k * Δ > t` (k integer), at most `t_max`. `Δ <= 0`: only `t_max`.
 Every stop is ONE product k * Δ, never a sum of intervals, so it carries no accumulated
 rounding error. floor(t/Δ) can be off by one through rounding: corrected in both directions.
+A stop within a few ulp of `t_max` IS `t_max`: otherwise k * Δ = t_max - 1 ulp would cause an
+extra step with dt ≈ 1 ulp and a second export of the same state.
 """
 function next_stop(t::T, Δ::T, t_max::T) where {T}
     Δ > zero(T) || return t_max
@@ -58,7 +60,8 @@ function next_stop(t::T, Δ::T, t_max::T) where {T}
     while k > one(T) && (k - one(T)) * Δ > t
         k -= one(T)
     end
-    return min(k * Δ, t_max)
+    t_stop = k * Δ
+    return t_max - t_stop <= 4 * eps(t_max) ? t_max : t_stop
 end
 
 
@@ -164,8 +167,9 @@ function solve!(model::MPMModel, exporter::AbstractExporter = NoExporter();
         dt = step!(model, Δ, timer)
         step += 1
 
-        # step! snaps the time exactly onto the stops, so == is the right comparison
-        on_export = model.t == model.t_max || (Δ > zero(T) && model.t == round(model.t / Δ) * Δ)
+        # step! snaps the time exactly onto the stops, so no tolerance is needed. >= is the
+        # exact complement of the loop condition: the last state is always exported, once.
+        on_export = model.t >= model.t_max || (Δ > zero(T) && model.t == round(model.t / Δ) * Δ)
 
         if exporting && on_export
             elapsed_real_time = time() - real_time_start
@@ -177,10 +181,5 @@ function solve!(model::MPMModel, exporter::AbstractExporter = NoExporter();
         end
     end
 
-    if exporting
-        record_export!(timer, @elapsed write_output(exporter, model, step, model.t))
-        println("Exported final state at time $(format_sim_time(model.t)) (step $step).")
-    end
-    
     return model
 end
