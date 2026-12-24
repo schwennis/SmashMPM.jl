@@ -26,7 +26,7 @@ end
 
 function read_step(path)
     h5open(path, "r") do file
-        t = read(attributes(file)["time"])
+        t = read(HDF5.attributes(file)["time"])
         p = file["particles"]
         sets = [p[k] for k in keys(p)]
         m = reduce(vcat, [Float64.(read(s["mass"])) for s in sets])

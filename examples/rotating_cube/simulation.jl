@@ -6,7 +6,7 @@ using KernelAbstractions: CPU
 # ---------------------------------------------------------------------------- #
 #                                    Backend                                   #
 # ---------------------------------------------------------------------------- #
-const USE_CUDA = true      # false: CPU (start julia with -t auto)
+const USE_CUDA = false      # false: CPU (start julia with -t auto)
 
 if USE_CUDA
     println("Using CUDA backend...")
@@ -38,7 +38,7 @@ const SAVE_TIME_INTERVAL = T(0.1)   # Save simulation state every .1 seconds
 #                                Cube Parameters                               #
 # ---------------------------------------------------------------------------- #
 const CUBE_SIZE = T(1.0)
-const CUBE_MATERIAL = Basalt(T; eos = MurnaghanEOS, elasticity = HyperElasticity)
+const CUBE_MATERIAL = NeoHookean(E=T(1e6), ν=T(0.3), ρ=T(1000.0))
 # const CUBE_MATERIAL = NeoHookean(E=T(1e6), ν=T(0.3), ρ=T(1000.0))
 const CUBE_ROT_SPEED = T(2)  # radians per second
 
@@ -69,7 +69,7 @@ function main()
         ppc_1d=PPC_1D,
         cfl_number=CFL_NUMBER,
         dt_max=DT_MAX,
-        backend=BACKEND,
+        backend=BACKEND
     )
 
     println("Setting up Model...")
@@ -79,9 +79,10 @@ function main()
     grid_dimensions = size(model.grid.state_read)
     println("Simulation setup complete. Number of particles: $N_particles, Grid dimensions: $grid_dimensions")
 
-    solve!(model, exporter)
-
+    stats = benchmark_solve!(model, exporter)
     println("\nSimulation complete.")
+
+    display(stats)
 end
 
 main()

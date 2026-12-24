@@ -63,15 +63,17 @@ end
 
 
 """
-    step!(model, Δ = 0) -> dt
+    step!(model, Δ = 0, timer = NoTimer()) -> dt
 
 One time step with the already known `dt = model.dt_previous`. The step size of the
 *following* step is limited such that it does not cross the next stop time (multiples of
 `Δ`, e.g. the export interval, and `t_max`). Returns the `dt` that was used.
+`timer` measures the phases of the step (src/solver/step_timer.jl).
 """
-function step!(model::MPMModel, Δ = zero(typeof(model.t)))
+function step!(model::MPMModel, Δ = zero(typeof(model.t)), timer::AbstractStepTimer = NoTimer())
     T = typeof(model.t)
     Δ = T(Δ)
+    start_step!(timer)
 
     # dt was chosen at the end of the previous step with the same Δ: it ends at the
     # latest on this stop
@@ -80,12 +82,15 @@ function step!(model::MPMModel, Δ = zero(typeof(model.t)))
 
     # G2P2G step, reads from state read and writes to state_write
     g2p2g!(model, dt)
+    lap!(timer, :g2p2g)
 
     # Heat bookkeeping: P2G mixing loss per node, before forces enter the momentum
     mixing_loss!(model.transfer, model.grid)
+    lap!(timer, :mixing_loss)
 
     # Apply external forces to the grid
     apply_external_forces!(model.external_force, model.grid, dt)
+    lap!(timer, :external_forces)
 
     # Update simulation time. t + (t_stop - t) can miss t_stop by an ulp: snap onto it,
     # so the stop is hit exactly and the rounding error of the summed dt is reset there.
@@ -97,21 +102,28 @@ function step!(model::MPMModel, Δ = zero(typeof(model.t)))
     rest = next_stop(model.t, Δ, model.t_max) - model.t
     dt_c = courant_timestep(model)
     dt_new = rest <= dt_c ? rest : rest < 2 * dt_c ? rest / 2 : dt_c
+    lap!(timer, :courant)
 
     # Contact between the fields of a MultiFieldGrid (src/contact.jl): the impact on the
     # momentum of the P2G, then the contact force on the kicked momentum (before the walls)
     dt_kick = T(0.5)*(dt + dt_new)
     apply_contact!(model.contact, model.grid, model.transfer, BeforeKick())
+    lap!(timer, :contact)
     grid_kick!(model.grid, dt_kick)
+    lap!(timer, :grid_kick)
     apply_contact!(model.contact, model.grid, model.transfer, AfterKick(dt_kick))
+    lap!(timer, :contact)
 
     # Apply boundary conditions to the new grid (model.t is already its time)
     apply_boundary_condition!(model.boundary_conditions, model.grid, model.t)
+    lap!(timer, :boundary_conditions)
 
     # Reset grid for next step, swaps read <-> write and rebuilds tile maps
     grid_reset!(model.grid, model.particle_sets, model.shapefunction)
+    lap!(timer, :grid_reset)
 
     model.dt_previous = dt_new
+    finish_step!(timer, model, dt)
 
     return dt
 end
@@ -119,13 +131,15 @@ end
 
 
 """
-    solve!(model, exporter = NoExporter())
+    solve!(model, exporter = NoExporter(); timer = NoTimer(), max_steps = typemax(Int))
 
 Runs the model up to `model.t_max`. The exporter writes the start, every
 `exporter.interval` and t_max; the export times are stops of the time stepping
-(hit exactly).
+(hit exactly). Stops early after `max_steps` steps. `timer` measures the steps and
+exports, see `benchmark_solve!`.
 """
-function solve!(model::MPMModel, exporter::AbstractExporter = NoExporter())
+function solve!(model::MPMModel, exporter::AbstractExporter = NoExporter();
+                timer::AbstractStepTimer = NoTimer(), max_steps::Integer = typemax(Int))
     T = typeof(model.t)
     exporting = !(exporter isa NoExporter)
 
@@ -141,13 +155,13 @@ function solve!(model::MPMModel, exporter::AbstractExporter = NoExporter())
     step = 0
 
     if exporting
-        write_output(exporter, model, step, model.t)
-        println("Exported output at time $(format_sim_time(model.t)) (step $step).")
+        record_export!(timer, @elapsed write_output(exporter, model, step, model.t))
+        println("Exported initial state at time $(format_sim_time(model.t)) (step $step).")
     end
 
     real_time_start = time()
-    while model.t < model.t_max
-        dt = step!(model, Δ)
+    while model.t < model.t_max && step < max_steps
+        dt = step!(model, Δ, timer)
         step += 1
 
         # step! snaps the time exactly onto the stops, so == is the right comparison
@@ -157,10 +171,16 @@ function solve!(model::MPMModel, exporter::AbstractExporter = NoExporter())
             elapsed_real_time = time() - real_time_start
             eta_seconds = elapsed_real_time / (model.t - t_start) * (model.t_max - model.t)
 
-            write_output(exporter, model, step, model.t)
+            record_export!(timer, @elapsed write_output(exporter, model, step, model.t))
             println("Exported output at time $(format_sim_time(model.t)) (step $step, current dt: $(format_sim_time(dt))). eta: $(format_eta(eta_seconds))")
             flush(stdout)
         end
     end
+
+    if exporting
+        record_export!(timer, @elapsed write_output(exporter, model, step, model.t))
+        println("Exported final state at time $(format_sim_time(model.t)) (step $step).")
+    end
+    
     return model
 end

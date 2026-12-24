@@ -107,6 +107,9 @@ export SimulationSetup, build_mpm_model
 include("solver.jl")
 export g2p2g!, courant_timestep, energy_budget
 
+include("solver/step_timer.jl")
 include("solver/solve.jl")
+include("solver/benchmark_solve.jl")
 export step!, solve!
+export benchmark_solve!, SolveStatistics, write_statistics
 end
