@@ -196,7 +196,7 @@ end
 # ---------------------------------------------------------------------------- #
 """
     build_benchmark_model(n_target, backend; T=Float32, grid_type=DenseGrid, bounded=(grid_type <: DenseGrid),
-                          material=NeoHookean(...), boundary_condition=NullBoundaryCondition(),
+                          material=NeoHookean(...), boundary_conditions=NullBoundaryCondition(),
                           external_force=NoExternalForce()) -> (model, setup)
 
 Build a complete `MPMModel` of a rotating sphere with about `n_target` particles.
@@ -209,7 +209,7 @@ function build_benchmark_model(
     grid_type::Type{<:AbstractGrid}=DenseGrid,
     bounded::Bool=(grid_type <: DenseGrid),
     material=NeoHookean(ρ=T(1000.0), E=T(1e6), ν=T(0.3)),
-    boundary_condition=NullBoundaryCondition(),
+    boundary_conditions=NullBoundaryCondition(),
     external_force=NoExternalForce(),
 )
     R       = T(0.5)
@@ -227,7 +227,7 @@ function build_benchmark_model(
         ppc_1d=ppc_1d,
         cfl_number=T(0.4),
         dt_max=T(1e-5),
-        boundary_condition=boundary_condition,
+        boundary_conditions=boundary_conditions,
         external_force=external_force,
         backend=backend,
     )

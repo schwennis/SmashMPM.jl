@@ -105,8 +105,8 @@ function step!(model::MPMModel, Δ = zero(typeof(model.t)))
     grid_kick!(model.grid, dt_kick)
     apply_contact!(model.contact, model.grid, model.transfer, AfterKick(dt_kick))
 
-    # Apply boundary conditions to the new grid
-    apply_boundary_condition!(model.boundary_condition, model.grid)
+    # Apply boundary conditions to the new grid (model.t is already its time)
+    apply_boundary_condition!(model.boundary_conditions, model.grid, model.t)
 
     # Reset grid for next step, swaps read <-> write and rebuilds tile maps
     grid_reset!(model.grid, model.particle_sets, model.shapefunction)

@@ -87,6 +87,9 @@ export AbstractShape, Sphere, Cylinder, RectangularPrism, TriangleMesh
 export generate_particles
 export Part, Body
 
+include("boundary_conditions/clamp.jl")     # needs the shapes
+export Clamp
+
 include("mpm_model.jl")
 export MPMModel
 

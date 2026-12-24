@@ -195,7 +195,7 @@ Two spinning elastic blocks of different density and stiffness that collide
 translation, rotation, deformation, multi-body nodes.
 """
 function colliding_blocks(; grid_type = DenseGrid, transfer = APIC(), domain = default_domain(grid_type, BLOCKS_BOX),
-                            T = Float64, boundary_condition = NullBoundaryCondition(), contact = NoContact())
+                            T = Float64, boundary_conditions = NullBoundaryCondition(), contact = NoContact())
     soft = NeoHookean(ρ = T(1000), E = T(1e6), ν = T(0.3))
     hard = NeoHookean(ρ = T(2000), E = T(4e6), ν = T(0.25))
     a = Body(Part(RectangularPrism(width = T(0.4), height = T(0.4), depth = T(0.4),
@@ -205,7 +205,7 @@ function colliding_blocks(; grid_type = DenseGrid, transfer = APIC(), domain = d
                                    center = SVector{3, T}(0.25, -0.05, 0.02)), hard);
              velocity = (-1, 0.2, 0), angular_velocity = (2, 0, -1))
     setup = SimulationSetup(dx = T(0.1), t_max = T(10), dt_max = T(1e-3), grid_type = grid_type,
-                            transfer = transfer, domain = domain, boundary_condition = boundary_condition,
+                            transfer = transfer, domain = domain, boundary_conditions = boundary_conditions,
                             contact = contact)
     # heating = true only exercises the heat code path here; NeoHookean has no
     # internal energy to store it, which build_mpm_model rightly warns about

@@ -37,7 +37,7 @@ function add_solver_benchmarks!(
                 grid_type=grid_type,
                 bounded=bounded,
                 material=mat,
-                boundary_condition=bc,
+                boundary_conditions=bc,
                 external_force=gravity,
             )
             backup  = capture_particle_backup(model)

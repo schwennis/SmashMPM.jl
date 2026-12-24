@@ -350,7 +350,7 @@ end
 end
 
 @testset "Walls act on every field" begin
-    model = colliding_blocks(; contact = BardenhagenContact(), boundary_condition = NoSlipBoundary())
+    model = colliding_blocks(; contact = BardenhagenContact(), boundary_conditions = NoSlipBoundary())
     run!(model, 5)
     @test all(model.grid.fields) do f
         ilo, ihi = S.free_nodes(f.domain, f.origin, f.inv_dx)

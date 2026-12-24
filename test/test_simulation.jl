@@ -68,14 +68,14 @@ end
 @testset "build_mpm_model: domain options" begin
     sparse(; kw...) = colliding_blocks(; grid_type = SparseGrid, kw...).grid
     @test sparse().domain isa OpenDomain && sparse().nodes === nothing      # open boundaries
-    box = sparse(domain = BLOCKS_BOX, boundary_condition = NoSlipBoundary())
+    box = sparse(domain = BLOCKS_BOX, boundary_conditions = NoSlipBoundary())
     @test box.domain == BLOCKS_BOX && box.nodes isa S.IndexBox
     # the dense grid covers the box + 2 ghost nodes, its nodes lie on multiples of dx
     dense = colliding_blocks().grid
     @test size(dense.state_read.mass) == Tuple(round.(Int, (BLOCKS_BOX.hi - BLOCKS_BOX.lo) / 0.1) .+ 1 .+ 4)
     @test dense.origin ≈ BLOCKS_BOX.lo .- 0.2
     # walls need a box, a DenseGrid needs a box
-    @test_throws ArgumentError sparse(domain = OpenDomain(), boundary_condition = NoSlipBoundary())
+    @test_throws ArgumentError sparse(domain = OpenDomain(), boundary_conditions = NoSlipBoundary())
     @test_throws ArgumentError colliding_blocks(domain = OpenDomain())
 end
 

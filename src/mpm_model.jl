@@ -2,8 +2,8 @@
     T, 
     MGT<:Tuple, 
     GT<:AbstractGrid,
-    BC<:AbstractBoundaryCondition, 
-    EF<:AbstractExternalForce,
+    BC<:Tuple{Vararg{AbstractBoundaryCondition}},
+    EF<:Tuple{Vararg{AbstractExternalForce}},
     SF<:AbstractShapeFunction,
     TR<:AbstractTransfer,
     CT<:AbstractContact,
@@ -12,8 +12,8 @@
 
     particle_sets::MGT
     grid::GT
-    boundary_condition::BC = NullBoundaryCondition()
-    external_force::EF = NoExternalForce()
+    boundary_conditions::BC = ()       # always tuples, () = none
+    external_force::EF = ()
     shapefunction::SF = QuadraticSpline()
     transfer::TR = APIC()
     contact::CT = NoContact()           # NoContact: bodies share one grid; otherwise grid is a MultiFieldGrid
@@ -47,7 +47,7 @@ function model_to_cpu(model::MPMModel)
     cpu_model = MPMModel(
         particle_sets = cpu_particle_sets,
         grid = cpu_grid,
-        boundary_condition = model.boundary_condition,
+        boundary_conditions = model.boundary_conditions,
         external_force = model.external_force,
         shapefunction = model.shapefunction,
         transfer = model.transfer,

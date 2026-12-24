@@ -1,11 +1,21 @@
 abstract type AbstractBoundaryCondition end
 
-# Boundary conditions act on the write state after the kick. A MultiFieldGrid
-# applies them field by field (every body sees the walls).
-function apply_boundary_condition!(bc::AbstractBoundaryCondition, grid::MultiFieldGrid)
-    foreach(field -> apply_boundary_condition!(bc, field), grid.fields)
+"""
+    apply_boundary_condition!(bc, grid, t)
+
+Boundary conditions act on the write state after the kick. `t` is the time of the
+grid (the particle positions of the last P2G); only time-dependent conditions
+(e.g. a moving `Clamp`) use it. A new boundary condition implements this method for
+a `SingleFieldGrid`; a MultiFieldGrid applies it field by field (every body sees it).
+"""
+function apply_boundary_condition!(bc::AbstractBoundaryCondition, grid::MultiFieldGrid, t)
+    foreach(field -> apply_boundary_condition!(bc, field, t), grid.fields)
     return nothing
 end
+
+# The model stores a tuple: one after the other; where they overlap the last one wins
+apply_boundary_condition!(bcs::Tuple, grid::AbstractGrid, t) =
+    foreach(bc -> apply_boundary_condition!(bc, grid, t), bcs)
 
 """True if the boundary condition needs walls, i.e. a BoxDomain (checked by `build_mpm_model`)."""
 needs_walls(::AbstractBoundaryCondition) = true
@@ -22,7 +32,7 @@ Open boundaries: nothing happens at the faces of the domain.
 struct NullBoundaryCondition <: AbstractBoundaryCondition end
 
 needs_walls(::NullBoundaryCondition) = false
-apply_boundary_condition!(::NullBoundaryCondition, grid::SingleFieldGrid) = nothing
+apply_boundary_condition!(::NullBoundaryCondition, grid::SingleFieldGrid, t) = nothing
 
 
 # ---------------------------------------------------------------------------- #
@@ -45,7 +55,7 @@ struct NoSlipBoundary <: AbstractBoundaryCondition end
     end
 end
 
-function apply_boundary_condition!(::NoSlipBoundary, grid::SingleFieldGrid)
+function apply_boundary_condition!(::NoSlipBoundary, grid::SingleFieldGrid, t)
     ilo, ihi = free_nodes(grid.domain, grid.origin, grid.inv_dx)
     return launch_on_nodes!(noslip_kernel!, grid, ilo, ihi)
 end

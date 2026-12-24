@@ -136,7 +136,7 @@ sim_setup = SimulationSetup(
     t_max                   = T_MAX,
     dt_max                  = DT_MAX,
     ppc_1d                  = PPC_1D,
-    boundary_condition      = NoSlipBoundary(),
+    boundary_conditions     = NoSlipBoundary(),
     external_force          = ConstantGravity((0, 0, -GRAVITY)),
     backend                 = BACKEND,
 )

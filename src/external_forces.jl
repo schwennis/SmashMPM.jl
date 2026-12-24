@@ -22,6 +22,11 @@ function apply_external_forces!(force::AbstractExternalForce, grid::MultiFieldGr
     return nothing
 end
 
+# The model stores a tuple: the forces add up. Each one gets the whole grid (FFTSelfGravity needs the mass
+# of all fields of a MultiFieldGrid at once).
+apply_external_forces!(forces::Tuple, grid::AbstractGrid, dt::Real) =
+    foreach(f -> apply_external_forces!(f, grid, dt), forces)
+
 
 # ---------------------------------------------------------------------------- #
 #                               No External Force                              #

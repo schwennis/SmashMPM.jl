@@ -15,8 +15,8 @@ Everything `build_mpm_model` needs besides the bodies.
 | `ppc_1d` | 2 | particles per cell and axis (particle spacing `dx / ppc_1d`) |
 | `cfl_number` | 0.4 | |
 | `dt_max` | 0.01 | |
-| `boundary_condition` | `NullBoundaryCondition()` | |
-| `external_force` | `NoExternalForce()` | |
+| `boundary_conditions` | `NullBoundaryCondition()` | `NoSlipBoundary()` (walls), `Clamp(shape; velocity)`; several: a tuple `(bc1, bc2)` |
+| `external_force` | `NoExternalForce()` | `ConstantGravity(g)`, `AccelerationField(a)`, `FFTSelfGravity(G)`; several: a tuple `(f1, f2)` |
 | `shapefunction` | `QuadraticSpline()` | |
 | `transfer` | `APIC()` | `APIC()` / `PolyPIC()`, each optionally with `heating = true` |
 | `contact` | `NoContact()` | `NoContact()`: all bodies share one grid; otherwise every body gets its own velocity field |
@@ -37,7 +37,7 @@ Everything `build_mpm_model` needs besides the bodies.
 
     # Discretization and physics
     ppc_1d::Int = 2
-    boundary_condition::BC = NullBoundaryCondition()
+    boundary_conditions::BC = NullBoundaryCondition()
     external_force::EF = NoExternalForce()
     shapefunction::SF = QuadraticSpline()
     transfer::TR = APIC()
@@ -109,9 +109,13 @@ end
 # ---------------------------------------------------------------------------- #
 #                                    Checks                                    #
 # ---------------------------------------------------------------------------- #
+# The setup takes a single boundary condition / force or a tuple, the model only tuples
+_as_tuple(x::Tuple) = x
+_as_tuple(x) = (x,)
+
 function _check_setup(setup::SimulationSetup)
-    setup.domain isa OpenDomain && needs_walls(setup.boundary_condition) &&
-        throw(ArgumentError("$(nameof(typeof(setup.boundary_condition))) needs walls: use domain = BoxDomain(lo, hi)"))
+    setup.domain isa OpenDomain && any(needs_walls, _as_tuple(setup.boundary_conditions)) &&
+        throw(ArgumentError("a boundary condition (e.g. NoSlipBoundary) needs walls: use domain = BoxDomain(lo, hi)"))
     setup.domain isa OpenDomain && setup.grid_type <: DenseGrid &&
         throw(ArgumentError("a DenseGrid needs a BoxDomain: use domain = BoxDomain(lo, hi) or grid_type = SparseGrid"))
     return nothing
@@ -202,23 +206,23 @@ function build_mpm_model(bodies::Tuple{Vararg{Body}}, setup::SimulationSetup{G, 
     foreach(built, tuple_indices(built)) do b, s
         initial_p2g!(grid, s, b.pos, b.vel, b.affine, b.mass, setup.shapefunction)
     end
-    external_force = init_external_force(setup.external_force, grid)
+    external_force = map(f -> init_external_force(f, grid), _as_tuple(setup.external_force))
     apply_external_forces!(external_force, grid, zero(T))
 
     model = MPMModel(
-        particle_sets      = particle_sets,
-        grid               = grid,
-        boundary_condition = setup.boundary_condition,
-        external_force     = external_force,
-        shapefunction      = setup.shapefunction,
-        transfer           = setup.transfer,
-        contact            = setup.contact,
-        backend            = setup.backend,
-        t                  = zero(T),
-        dt_previous        = zero(T),      # the Float64 default 0.0 of MPMModel fails for T = Float32
-        t_max              = setup.t_max,
-        dt_max             = setup.dt_max,
-        cfl_number         = setup.cfl_number,
+        particle_sets       = particle_sets,
+        grid                = grid,
+        boundary_conditions = _as_tuple(setup.boundary_conditions),
+        external_force      = external_force,
+        shapefunction       = setup.shapefunction,
+        transfer            = setup.transfer,
+        contact             = setup.contact,
+        backend             = setup.backend,
+        t                   = zero(T),
+        dt_previous         = zero(T),      # the Float64 default 0.0 of MPMModel fails for T = Float32
+        t_max               = setup.t_max,
+        dt_max              = setup.dt_max,
+        cfl_number          = setup.cfl_number,
     )
 
     # -- initial dt/2 kick --
@@ -226,7 +230,7 @@ function build_mpm_model(bodies::Tuple{Vararg{Body}}, setup::SimulationSetup{G, 
     apply_contact!(model.contact, model.grid, model.transfer, BeforeKick())
     grid_kick!(model.grid, T(0.5) * initial_dt) # half time step
     apply_contact!(model.contact, model.grid, model.transfer, AfterKick(T(0.5) * initial_dt))
-    apply_boundary_condition!(model.boundary_condition, model.grid)
+    apply_boundary_condition!(model.boundary_conditions, model.grid, model.t)
     grid_reset!(model.grid, model.particle_sets, model.shapefunction)
     model.dt_previous = initial_dt
 

@@ -45,8 +45,7 @@ const BUMPER_THICKNESS = T(1e-3)  # m
 const REAR_WALL_SEPARATION = T(20e-3) # m
 const REAR_WALL_THICKNESS = T(2e-3) # m, set to zero to remove rear wall
 
-const CLAMPED_CELLS = 2 # Number of cells the plates reach into the walls (clamped edges)
-const BUFFER_CELLS_X = 6 # Free cells in front of the projectile and behind the last plate
+const CLAMPED_CELLS = 2 # Width of the clamped edge of the plates in cells (at least 2)
 
 # ---------------------------------------------------------------------------- #
 #                             Simulation Parameters                            #
@@ -85,32 +84,37 @@ projectile_shape = Sphere(radius = PROJECTILE_RADIUS, center = projectile_center
 projectile_body = Body(Part(projectile_shape, PROJECTILE_MATERIAL); velocity = impact_dir * IMPACT_VELOCITY)
 bodies = (projectile_body,)
 
-# Bumpers and rear wall: plates in the y-z plane, reaching CLAMPED_CELLS into the side walls
+# Bumpers and rear wall: plates in the y-z plane, clamped along their edges
 plate(center_x, thickness, material) =
     Body(Part(RectangularPrism(width = thickness, height = PLATE_SIZE, depth = PLATE_SIZE, center = (center_x, 0, 0)),
               material))
 
+# Clamp of the edges of a plate: a block around the plate without its inner part.
+# It sticks out of the plate by 2 DX (more than the 1.5 DX reach of the spline), and
+# the inner opening ends between two node planes (+ DX / 2).
+const CLAMP_MARGIN = 2 * DX
+const CLAMP_OPENING = PLATE_SIZE - 2 * CLAMPED_CELLS * DX + DX
+function plate_clamp(center_x, thickness)
+    width = thickness + 2 * CLAMP_MARGIN
+    outer = PLATE_SIZE + 2 * CLAMP_MARGIN
+    block   = RectangularPrism(width = width, height = outer, depth = outer, center = (center_x, 0, 0))
+    opening = RectangularPrism(width = 2 * width, height = CLAMP_OPENING, depth = CLAMP_OPENING, center = (center_x, 0, 0))
+    return Clamp(setdiff(block, opening))
+end
+clamps = ()
+
 for i in 0:NR_BUMPERS-1
-    global bodies
-    bodies = (bodies..., plate(i * BUMPER_DISTANCE + BUMPER_THICKNESS / 2, BUMPER_THICKNESS, BUMPER_MATERIAL))
+    global bodies, clamps
+    center_x = i * BUMPER_DISTANCE + BUMPER_THICKNESS / 2
+    bodies = (bodies..., plate(center_x, BUMPER_THICKNESS, BUMPER_MATERIAL))
+    clamps = (clamps..., plate_clamp(center_x, BUMPER_THICKNESS))
 end
 
 if REAR_WALL_THICKNESS > 0
     rear_wall_center_x = NR_BUMPERS * BUMPER_DISTANCE + REAR_WALL_SEPARATION + REAR_WALL_THICKNESS / 2
     bodies = (bodies..., plate(rear_wall_center_x, REAR_WALL_THICKNESS, REAR_WALL_MATERIAL))
+    clamps = (clamps..., plate_clamp(rear_wall_center_x, REAR_WALL_THICKNESS))
 end
-
-
-# ---------------------------------------------------------------------------- #
-#                                    Domain                                    #
-# ---------------------------------------------------------------------------- #
-# Walls (NoSlipBoundary) at the faces of the box:
-#   x: BUFFER_CELLS_X free cells in front of the projectile and behind the last plate
-#   y, z: CLAMPED_CELLS inside the plate edges, so the plates are clamped there
-const X_MIN = min(projectile_center[1] - PROJECTILE_RADIUS, zero(T)) - BUFFER_CELLS_X * DX
-const X_MAX = NR_BUMPERS * BUMPER_DISTANCE + REAR_WALL_SEPARATION + REAR_WALL_THICKNESS + BUFFER_CELLS_X * DX
-const YZ_HALF = PLATE_SIZE / 2 - CLAMPED_CELLS * DX
-const DOMAIN = BoxDomain((X_MIN, -YZ_HALF, -YZ_HALF), (X_MAX, YZ_HALF, YZ_HALF))
 
 
 # ---------------------------------------------------------------------------- #
@@ -129,13 +133,13 @@ exporter = HDF5Exporter(
 println("Setting up simulation...")
 sim_setup = SimulationSetup(
     dx                      = DX,
-    domain                  = DOMAIN,
+    domain                  = OpenDomain(),     # debris leaves freely, only the plate edges are held
     grid_type               = SparseGrid,
     cfl_number              = CFL_NUMBER,
     t_max                   = T_MAX,
     dt_max                  = DT_MAX,
     ppc_1d                  = PPC_1D,
-    boundary_condition      = NoSlipBoundary(),
+    boundary_conditions     = clamps,
     backend                 = BACKEND,
 )
 

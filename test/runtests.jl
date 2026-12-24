@@ -36,6 +36,8 @@ const TEST_FILES = [
     "geometry",
     "materials",
     "grids",
+    "clamp",
+    "combined",
     "simulation",
     "self_gravity",
     "contact",

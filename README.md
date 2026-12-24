@@ -139,6 +139,17 @@ projectile = Body(Part(core, Iron()), Part(setdiff(Sphere(radius = 2e-3), core),
 The nodes always lie at integer multiples of `dx`, so box faces at multiples of `dx` are node planes. The grid
 holds the box and the initial particles plus two ghost nodes on every side; no padding parameters are needed.
 
+### Boundary conditions
+
+| `boundary_conditions` | Notes |
+|---|---|
+| `NullBoundaryCondition()` (default) | open |
+| `NoSlipBoundary()` | walls at the faces of the `BoxDomain` |
+| `Clamp(shape; velocity, components)` | all nodes inside `shape` move with `velocity` (default 0: fixed support), the shape moves along; works with every domain |
+| `(bc1, bc2, ...)` | tuple: several of them, e.g. the two grips of a tensile test; where they overlap the last one wins |
+
+A clamp must stick out of the clamped material by more than 1.5 `dx`, and the material should reach at least 2 `dx` into it.
+
 ### Materials
 
 The material configs (`Basalt`, `Iron`, `Aluminum`, `Nylon`) take every component either as a constructor
@@ -153,6 +164,15 @@ Iron(; plasticity = J2Plasticity(σ_y0 = 2.5e8, H = 1e9))
 
 `ConstantGravity(g)`, `AccelerationField(x -> a(x))` (any acceleration field, evaluated at the nodes) and
 `FFTSelfGravity(G)`.
+
+A tuple `(f1, f2, ...)` adds up several of them. Forces and boundary conditions are independent of each other and
+can be combined freely:
+
+```julia
+setup = SimulationSetup(dx = 0.1, t_max = 1.0,
+                        external_force      = (ConstantGravity((0, 0, -9.81)), FFTSelfGravity(6.674e-11)),
+                        boundary_conditions = (Clamp(left), Clamp(right)))
+```
 
 ### Output
 

@@ -16,6 +16,7 @@ function add_boundary_condition_benchmarks!(
 
     null_bc   = NullBoundaryCondition()
     noslip_bc = NoSlipBoundary()
+    t         = zero(T)      # time of the grid, not used by these conditions
 
     # ------------------------------------------------------------------------ #
     #                                Dense Grid                                #
@@ -27,10 +28,10 @@ function add_boundary_condition_benchmarks!(
 
     dense = grp["DenseGrid_$(n_side)³"] = BenchmarkGroup()
     dense["NullBoundaryCondition"] = @benchmarkable(
-        sync_run!(apply_boundary_condition!, $backend, $null_bc, $dense_grid)
+        sync_run!(apply_boundary_condition!, $backend, $null_bc, $dense_grid, $t)
     )
     dense["NoSlipBoundary"] = @benchmarkable(
-        sync_run!(apply_boundary_condition!, $backend, $noslip_bc, $dense_grid)
+        sync_run!(apply_boundary_condition!, $backend, $noslip_bc, $dense_grid, $t)
     )
     # The null condition is a no-op, NoSlipBoundary launches a kernel
     is_cpu(backend) && expect_no_allocs!(dense, "NullBoundaryCondition")
@@ -43,10 +44,10 @@ function add_boundary_condition_benchmarks!(
 
     sparse = grp["SparseGrid_$(n_particles_sparse)p"] = BenchmarkGroup()
     sparse["NullBoundaryCondition"] = @benchmarkable(
-        sync_run!(apply_boundary_condition!, $backend, $null_bc, $sparse_grid)
+        sync_run!(apply_boundary_condition!, $backend, $null_bc, $sparse_grid, $t)
     )
     sparse["NoSlipBoundary"] = @benchmarkable(
-        sync_run!(apply_boundary_condition!, $backend, $noslip_bc, $sparse_grid)
+        sync_run!(apply_boundary_condition!, $backend, $noslip_bc, $sparse_grid, $t)
     )
     is_cpu(backend) && expect_no_allocs!(sparse, "NullBoundaryCondition")
 

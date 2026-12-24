@@ -131,7 +131,7 @@ end
 
     # (operation, expected (momentum, force) of a node from its old state)
     cases = (
-        "NoSlipBoundary"   => (gr -> apply_boundary_condition!(NoSlipBoundary(), gr),
+        "NoSlipBoundary"   => (gr -> apply_boundary_condition!(NoSlipBoundary(), gr, 0.0),
                                (n, x, I) -> (pad(I) ? zero(V3) : n.momentum, n.force)),
         "ConstantGravity"  => (gr -> apply_external_forces!(ConstantGravity(g), gr, dt),
                                (n, x, I) -> (n.momentum, n.force + n.mass * g)),
@@ -161,8 +161,8 @@ end
 
     # walls need a box
     open = SparseGrid(1.0, zero(V3), nothing, OpenDomain())
-    @test_throws ArgumentError apply_boundary_condition!(NoSlipBoundary(), open)
-    @test apply_boundary_condition!(NullBoundaryCondition(), open) === nothing
+    @test_throws ArgumentError apply_boundary_condition!(NoSlipBoundary(), open, 0.0)
+    @test apply_boundary_condition!(NullBoundaryCondition(), open, 0.0) === nothing
     @test_throws ArgumentError DenseGrid(1.0, zero(V3), nothing, OpenDomain())
 end
 
@@ -190,7 +190,7 @@ end
     grid = DenseGrid(dx, origin, N, box)
     grid.state_write.mass .= 1
     grid.state_write.momentum.x .= 1
-    apply_boundary_condition!(NoSlipBoundary(), grid)
+    apply_boundary_condition!(NoSlipBoundary(), grid, 0.0)
     expected = [all(ilo .<= SVector(Tuple(I)) .<= ihi) for I in CartesianIndices(Tuple(N))]
     @test (grid.state_write.momentum.x .== 1) == expected
 end

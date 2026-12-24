@@ -78,7 +78,9 @@ end
            "grid_kick!"        => (g, n) -> (S.grid_kick!, (g, 0.1)),
            "ConstantGravity"   => (g, n) -> (apply_external_forces!, (ConstantGravity(V3(0, -9.81, 0)), g, 0.1)),
            "AccelerationField" => (g, n) -> (apply_external_forces!, (AccelerationField(radial), g, 0.1)),
-           "NoSlipBoundary"    => (g, n) -> (apply_boundary_condition!, (NoSlipBoundary(), g)))
+           "tuple of forces"   => (g, n) -> (apply_external_forces!, ((ConstantGravity(V3(0, -9.81, 0)), AccelerationField(radial)), g, 0.1)),
+           "NoSlipBoundary"    => (g, n) -> (apply_boundary_condition!, (NoSlipBoundary(), g, 0.1)),
+           "Clamp"             => (g, n) -> (apply_boundary_condition!, (Clamp(setdiff(Sphere(radius = 2.0), Sphere(radius = 1.0)); velocity = (1, 0, 0)), g, 0.1)))
 
     @testset "$name" for (name, op) in ops
         f, args   = op(box_grid(G, 16), 16)

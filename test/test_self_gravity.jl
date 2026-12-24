@@ -63,11 +63,11 @@ end
 
 @testset "gravity grid grows with an open domain" begin
     model = sphere_pair(v = 20.0)
-    size0 = size(model.external_force.density_grid)
+    size0 = size(only(model.external_force).density_grid)
     p0 = momentum_x(model)
     foreach(_ -> step!(model), 1:100)
 
-    @test size(model.external_force.density_grid, 1) > size0[1]
+    @test size(only(model.external_force).density_grid, 1) > size0[1]
     @test momentum_x(model) ≈ p0 atol = 1e-8
 end
 
