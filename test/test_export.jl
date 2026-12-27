@@ -172,3 +172,81 @@ end
     end
     rm(dir; recursive = true, force = true)
 end
+
+# ---------------------------------------------------------------------------- #
+#                                AsyncExporter                                 #
+# ---------------------------------------------------------------------------- #
+# A minimal exporter of a user: everything AsyncExporter may rely on. `gate` holds
+# the output back until the test has advanced the model.
+struct GatedExporter <: AbstractExporter
+    interval::Float64
+    gate::Base.Event
+    log::Vector{Any}
+end
+GatedExporter(interval) = GatedExporter(interval, Base.Event(), [])
+function SmashMPM.write_output(ex::GatedExporter, model::MPMModel, step::Int, time::Real = model.t)
+    wait(ex.gate)
+    step == 13 && error("disk full")
+    push!(ex.log, (; step, time, t = model.t, x = all_positions(model), M = grid_totals(model.grid)))
+    return step
+end
+SmashMPM.finish_output(ex::GatedExporter) = (push!(ex.log, :finished); nothing)
+
+@testset "AsyncExporter" begin
+    @testset "snapshot ($(nameof(G)), $(nameof(typeof(contact))))" for (G, contact) in
+            ((DenseGrid, NoContact()), (SparseGrid, BardenhagenContact(μ = 0.3)), (SparseGrid, FractureContact(μ_body = 0.3)))
+        # the output shows the state at the call, although the solver has moved on
+        model = run!(colliding_blocks(; grid_type = G, contact), 3)
+        ref   = (t = model.t, x = all_positions(model), M = grid_totals(model.grid))
+        ex    = GatedExporter(1.0)
+        async = AsyncExporter(ex)
+        task  = write_output(async, model, 3)
+        run!(model, 5)
+        @test !istaskdone(task) && all_positions(model) != ref.x
+        notify(ex.gate)
+        @test fetch(task) == 3
+        @test (ex.log[1].time, ex.log[1].t, ex.log[1].x, ex.log[1].M) == (ref.t, ref.t, ref.x, ref.M)
+        finish_output(async)
+        @test ex.log[end] === :finished && isnothing(async.task)
+    end
+
+    @testset "solve! writes the same files" begin
+        dir = mktempdir()
+        for (prefix, wrap) in (("sync_", identity), ("async_", AsyncExporter))
+            model = colliding_blocks(; grid_type = SparseGrid)
+            model.t_max = 0.02
+            redirect_stdout(devnull) do
+                solve!(model, wrap(HDF5Exporter(interval = 0.005, output_dir = dir, filename_prefix = prefix, export_grid = true)))
+            end
+        end
+        files(prefix, ext) = filter(f -> startswith(f, prefix) && endswith(f, ext), readdir(dir))
+        steps(prefix, ext) = replace.(files(prefix, ext), prefix => "")
+        @test length(files("async_", ".h5")) == 5
+        @test steps("async_", ".h5") == steps("sync_", ".h5") && steps("async_", ".xmf") == steps("sync_", ".xmf")
+        for (a, s) in zip(files("async_", ".h5"), files("sync_", ".h5")), group in ("particles/ParticleSet1", "grid")
+            da, ds = h5read_all(joinpath(dir, a), group), h5read_all(joinpath(dir, s), group)
+            @test keys(da) == keys(ds) && da["position"] ≈ ds["position"] && da["mass"] ≈ ds["mass"]
+        end
+        rm(dir; recursive = true, force = true)
+    end
+
+    @testset "errors of the background task" begin
+        model = colliding_blocks()
+        ex    = GatedExporter(1.0)
+        notify(ex.gate)
+        async = AsyncExporter(ex)
+        write_output(async, model, 13)
+        @test_throws TaskFailedException write_output(async, model, 14)     # not lost ...
+        @test fetch(write_output(async, model, 15)) == 15                   # ... and thrown once
+        write_output(async, model, 13)
+        @test_throws TaskFailedException finish_output(async)
+        @test ex.log[end] === :finished
+    end
+
+    # nothing to export: no snapshots
+    @test AsyncExporter(NoExporter()) === NoExporter()
+    @test S.export_interval(AsyncExporter(HDF5Exporter(interval = 0.5))) == 0.5
+    # copy of a DenseGrid as for a GPU model
+    dense = colliding_blocks().grid
+    @test S.grid_to_cpu(dense).domain == dense.domain
+end

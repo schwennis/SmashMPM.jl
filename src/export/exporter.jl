@@ -6,10 +6,16 @@
 # stepping. Interface:
 #   write_output(exporter, model, step, time = model.t)
 #   export_interval(exporter)       (default: exporter.interval)
+#   finish_output(exporter)         (default: nothing)
+# write_output may only read its arguments: with AsyncExporter it runs in a
+# background task on a copy of the model.
 abstract type AbstractExporter end
 
 """Time between two outputs (0: no output)."""
 export_interval(exporter::AbstractExporter) = exporter.interval
+
+"""Called once at the end of `solve!` (also after an error), e.g. to wait for or close files."""
+finish_output(::AbstractExporter) = nothing
 
 """
     NoExporter()

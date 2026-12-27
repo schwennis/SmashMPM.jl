@@ -179,6 +179,16 @@ setup = SimulationSetup(dx = 0.1, t_max = 1.0,
 `solve!(model, exporter)` runs to `t_max`; the exporter (`HDF5Exporter(; interval, ...)`, `JLD2Exporter(; interval, ...)`)
 writes the start, every `interval` and the end. `solve!(model)` runs without output.
 
+`AsyncExporter` wraps any exporter and writes in the background while the solver continues (start julia with
+several threads; needs host memory for one more copy of the model):
+
+```julia
+solve!(model, AsyncExporter(HDF5Exporter(interval = 1e-7)))
+```
+
+An exporter of your own is a subtype of `AbstractExporter` with a field `interval` and a method
+`write_output(exporter, model, step, time)`; it works with `AsyncExporter` without further code.
+
 ## Transfer schemes
 
 The particle-grid transfer is chosen in the `SimulationSetup`:

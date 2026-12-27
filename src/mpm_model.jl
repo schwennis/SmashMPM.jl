@@ -62,6 +62,14 @@ function model_to_cpu(model::MPMModel)
     return cpu_model
 end
 
+"""
+    model_snapshot(model) -> MPMModel on the CPU
+
+Copy of the model that does not change when the simulation goes on. `model_to_cpu`
+already copies the arrays of a GPU model, but returns a CPU model itself.
+"""
+model_snapshot(model::MPMModel) = model.backend isa CPU ? deepcopy(model) : model_to_cpu(model)
+
 
 # ---------------------------------------------------------------------------- #
 #                              Grid -> CPU copies                              #
@@ -70,7 +78,7 @@ function grid_to_cpu(grid::DenseGrid)
     return DenseGrid(
         adapt(Array, grid.state_read),
         adapt(Array, grid.state_write),
-        grid.padding,
+        grid.domain,
         grid.origin,
         grid.inv_dx
     )

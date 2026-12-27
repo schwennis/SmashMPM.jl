@@ -98,8 +98,10 @@ include("setup/initial_p2g.jl")
 include("export/extract_velocities.jl")
 include("export/exporter.jl")
 include("export/hdf5_exporter.jl")
+include("export/async_exporter.jl")
 include("export/extract_particle_fields.jl")
-export AbstractExporter, NoExporter, HDF5Exporter, JLD2Exporter, write_output
+export AbstractExporter, NoExporter, HDF5Exporter, JLD2Exporter, AsyncExporter
+export write_output, finish_output
 
 include("setup/build_sim.jl")
 export SimulationSetup, build_mpm_model
