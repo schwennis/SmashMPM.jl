@@ -25,23 +25,27 @@
 #   D^⅓    <= (n_act / n_f)^⅓                       a particle is only completely
 #                                                   destroyed once all its flaws are active
 #
-# Delayed stress response (lag > 0):
+# Delayed damage (regularization with the bounded damage rate of Allix & Deü 1997):
 #   The crack density D grows as above, but the stress is degraded with an "acting"
-#   damage D_act that relaxes towards D with the time constant τ = lag Δx / c:
-#       D_act,{n+1} = D_act,n + (D_{n+1} - D_act,n) (1 - exp(-Δt / τ))
+#   damage D_act that follows D with a bounded rate:
+#       dD_act/dt = (1 - exp(-a (D - D_act))) / τ  <=  1/τ
+#       τ = max(tau_c, min_cells Δx / c0)            c0: wave speed of the intact material
+#   tau_c is a physical time. With the wave speed it introduces the length c tau_c,
+#   which does not change with the grid. The grid has to resolve it, therefore the lower
+#   bound: with min_cells = c0 / c_g (default) a crack needs at least the time Δx / c_g to
+#   cross a cell. If the bound is active (coarse grids, large bodies) τ ∝ Δx again, i.e.
+#   the delay is purely numerical.
+#   Difference to Allix & Deü: there the damage rate is driven by the momentary load, here
+#   by the stored, irreversible crack density D. D_act therefore keeps growing towards D
+#   after unloading: cracks that have grown always reach the stress, only later. In this
+#   respect the model is a viscous regularization with a second damage variable.
+#   Why: with all n_f flaws active D grows from 0 to 1 within ≈ 0.3 Δx / c. If the stress
+#   follows immediately, a particle sheds its load onto its neighbour before elastic waves
+#   can redistribute it, the neighbour fails next, and the damage runs as finger-like
+#   cracks along the diverging shock. A smaller time step does not help.
 #   D_act acts on everything that concerns the stress: the deviator (degradation), the
 #   tensile pressure, `is_fractured`, and yield surfaces that contain D (Collins, Lundborg)
-#   through `strength_damage`. `damage_variable` (export, fracture contact) is D.
-#   A particle whose flaws are activated keeps (part of) its load for ~τ instead of
-#   dropping it within the step in which its trial stress crossed the thresholds.
-#   Without it (lag = 0, D_act = D) the release is instantaneous; at CFL ~ 0.4 a
-#   particle with n_act ≈ n_f goes from D = 0 to D = 1 within ONE step
-#   (Δt n_f c_g / R_s > 1). The stress it sheds loads its neighbour in front, which
-#   fails in the next step: the damage runs as radial "fingers" one particle wide
-#   behind the diverging shock. Yan et al. (2026, Sec. 4.1.5) degrade the stress
-#   one step later and describe exactly this filtering (viscous-like) effect. A lag
-#   in physical time (τ ∝ Δx / c) has the same effect, but does not depend on the
-#   time step (a one-step lag vanishes for Δt -> 0).
+#   through `strength_damage`. `damage_variable` (export) is D.
 #
 # Storage: the number of flaws differs from particle to particle. They are kept in
 # ONE flat array of the damage model (CSR layout); the particle state only holds
@@ -61,13 +65,15 @@ struct GradyKipp95Damage{T, V<:AbstractVector{Float32}} <: AbstractDamage
     rs_factor::T            # growth length R_s = rs_factor * dx
     D_frac::T               # D_act >= D_frac: particle counts as fractured (isotropic F, no q in expansion)
     J_max::T                # upper bound of det F for fractured particles
-    lag::T                  # delay of the stress response τ = lag * dx / c (0: immediate)
+    tau_c::T                # delayed damage: 1 / (maximum rate of D_act) in s
+    a::T                    # delayed damage: sharpness of the rate limit
+    min_cells::T            # lower bound of the delay, τ >= min_cells * dx / c0
     flaws::V                # activation strains of all particles (CSR), filled by init_states
 end
 
 """
     GradyKipp95Damage{T}(; E, m, k, cg_factor = 0.4, rs_factor = 1.5, D_frac = 0.99, J_max = 10,
-                       lag = 0)
+                       tau_c = 0, a = 10, min_cells = tau_c > 0 ? 1 / cg_factor : 0)
 
 Grady-Kipp damage with explicit Weibull flaws in the variant of Benz & Asphaug (1995):
 all flaws of the body are explicit, several per particle.
@@ -78,20 +84,27 @@ of the SPH smoothing length used by miluphcuda (h ≈ 2.8 particle spacings; 1.5
 = 3 spacings at ppc_1d = 2). The former choice, the radius of the particle volume,
 corresponds to rs_factor ≈ 0.31 at ppc_1d = 2.
 
-`lag` delays the response of the stress to the damage by the time constant
-τ = lag * dx / c (c: longitudinal wave speed of the particle). `lag = 0` degrades the
-stress immediately (previous behaviour). `lag ≈ 0.5` corresponds to the one-step
-delay of Yan et al. (2026) at CFL ≈ 0.4, but stays the same in physical time when
-the CFL number is changed.
+`tau_c` (s) and `min_cells` delay the damage that degrades the stress: it follows the crack
+density with a rate of at most 1 / τ, τ = max(tau_c, min_cells * dx / c0), with the bounded
+rate of Allix & Deü (1997) and the wave speed c0 of the intact material. `min_cells` alone
+(`tau_c = 0`) is a purely numerical delay, e.g. for bodies of asteroid size. If both are 0
+(default) the stress is degraded immediately. `a` sets how sharp the rate is limited: a large value gives an almost constant rate (complete failure after ≈ τ),
+a small one an exponential relaxation with the time constant τ / a.
+For the basalt target of Nakamura & Fujiwara (1991) tau_c = 1.45e-6, a = 10, k = 6e34 and
+m = 8.5 give a largest fragment of 29 % at dx = 1.2 mm (measured: 31 %). These are fitted
+values and no material constants.
 
 The flaws are distributed when the body is built (`init_states`), the instance
 created here has none yet.
 """
 function GradyKipp95Damage{T}(; E, m, k, cg_factor = 0.4, rs_factor = 1.5, D_frac = 0.99, J_max = 10.0,
-                            lag = 0.0, flaws::AbstractVector{Float32} = Float32[]) where {T}
-    lag >= 0 || throw(ArgumentError("GradyKipp95Damage: lag must be ≥ 0, got $lag"))
+                            tau_c = 0.0, a = 10.0, min_cells = tau_c > 0 ? 1 / cg_factor : 0.0,
+                            flaws::AbstractVector{Float32} = Float32[]) where {T}
+    tau_c >= 0     || throw(ArgumentError("GradyKipp95Damage: tau_c must be ≥ 0, got $tau_c"))
+    min_cells >= 0 || throw(ArgumentError("GradyKipp95Damage: min_cells must be ≥ 0, got $min_cells"))
+    0 < a <= 50    || throw(ArgumentError("GradyKipp95Damage: a must be in (0, 50], got $a"))   # exp(a) in Float32
     return GradyKipp95Damage(T(E), Float64(m), Float64(k), T(cg_factor), T(rs_factor), T(D_frac), T(J_max),
-                           T(lag), flaws)
+                           T(tau_c), T(a), T(min_cells), flaws)
 end
 
 # The flaw array has to move to the device (CuArray -> CuDeviceArray in the kernel)
@@ -99,7 +112,7 @@ Adapt.@adapt_structure GradyKipp95Damage
 
 struct GradyKipp95State{T}
     D::T                # crack density (damage variable of the flaw model)
-    D_act::T            # damage that degrades the stress (= D for lag = 0)
+    D_act::T            # damage that degrades the stress (= D without delay)
     first_flaw::Int32   # index of the first flaw of the particle in dm.flaws
     n_flaws::Int32      # number of flaws of the particle (0: flawless, never damaged)
 end
@@ -128,7 +141,7 @@ function init_states(dm::GradyKipp95Damage{T}, rng, n_p::Integer, V::Real) where
     flaws, first_flaw, n_flaws = distribute_flaws(rng, n_p, dm.k * Float64(V), dm.m)
     states = [GradyKipp95State(zero(T), zero(T), first_flaw[i], n_flaws[i]) for i in 1:n_p]
     dm_new = GradyKipp95Damage(dm.E, dm.m, dm.k, dm.cg_factor, dm.rs_factor, dm.D_frac, dm.J_max,
-                             dm.lag, flaws)
+                             dm.tau_c, dm.a, dm.min_cells, flaws)
     return dm_new, states
 end
 
@@ -198,6 +211,20 @@ end
 @inline fractured_max_J(dm::GradyKipp95Damage) = dm.J_max
 
 
+# Acting damage after one step. For constant D the rate law has an exact solution: with
+# Δ = D - D_act, expm1(a Δ) decays like exp(-a t / τ). Thus D_act never overshoots D and
+# the result does not depend on how the time is divided into steps.
+@inline function delayed_damage(dm::GradyKipp95Damage, D_act::T, D::T, kin, c0) where {T}
+    no_delay = iszero(dm.tau_c) && iszero(dm.min_cells)
+    (no_delay || D_act >= D) && return D
+    iszero(kin.dt) && return D_act                        # stress export
+    a = T(dm.a)
+    τ = max(T(dm.tau_c), T(dm.min_cells) * T(kin.dx) / max(T(c0), eps(T)))
+    Δ = log1p(expm1(a * (D - D_act)) * exp(-a * T(kin.dt) / τ)) / a
+    return max(D_act, D - Δ)
+end
+
+
 # s is the UNDEGRADED deviator of t_{n+1}, ctx.p the undegraded pressure: ε = σ_max / E
 # with the stress of the undamaged material (= σ_damaged / ((1 - D) E) of Benz & Asphaug
 # when the whole tensor is degraded, correct also for yield surfaces that contain D).
@@ -236,6 +263,6 @@ end
         D   = D13^3
     end
 
-    D_act = relax_acting_damage(dm, st.D_act, D, kin, c)  # also relaxes when no flaw grows
+    D_act = delayed_damage(dm, st.D_act, D, kin, ctx.c0)  # also follows when no flaw grows
     return GradyKipp95State(D, D_act, st.first_flaw, st.n_flaws)
-end
+end 

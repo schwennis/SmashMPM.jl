@@ -52,6 +52,7 @@ update t_n -> t_{n+1}. Not a particle and not stored.
 | `K`           | bulk modulus ∂p/∂ln(ρ_e) of that pressure                                 |
 | `temperature` | temperature of the EoS (0 if the EoS has none)                           |
 | `c`           | longitudinal wave speed of t_n                                           |
+| `c0`          | longitudinal wave speed of the intact reference state (constant)         |
 | `D`           | damage of t_n that acts on the strength (`strength_damage`, 0 without)   |
 | `εp`          | equivalent plastic strain of t_n (0 without plasticity)                  |
 
@@ -76,31 +77,32 @@ struct ConstitutiveContext{T}
     K::T
     temperature::T
     c::T
+    c0::T
     D::T
     εp::T
 end
 
 """
     ConstitutiveContext(kin; J_n = det(kin.F), ρ_e = ρ, α = 1, e = 0, p = 0, K = 0,
-                        temperature = 0, c = 0, D = 0, εp = 0)
+                        temperature = 0, c = 0, c0 = c, D = 0, εp = 0)
 
 Convenience constructor (unit tests, single component checks). J, ρ0 and ρ follow
 from the kinematics.
 """
 function ConstitutiveContext(kin::Kinematics{T}; J_n = det(kin.F), ρ_e = nothing, α = one(T),
                              e = zero(T), p = zero(T), K = zero(T), temperature = zero(T),
-                             c = zero(T), D = zero(T), εp = zero(T)) where {T}
+                             c = zero(T), c0 = c, D = zero(T), εp = zero(T)) where {T}
     J  = det(kin.F)
     ρ0 = kin.m / kin.V0
     ρ  = ρ0 / J
     return ConstitutiveContext{T}(kin, J, T(J_n), ρ0, ρ, T(something(ρ_e, ρ)), T(α), T(e), T(p), T(K),
-                                  T(temperature), T(c), T(D), T(εp))
+                                  T(temperature), T(c), T(c0), T(D), T(εp))
 end
 
 "Copy of `ctx` with the thermodynamic quantities of a re-evaluated EoS."
 @inline with_thermo(ctx::ConstitutiveContext{T}, ρ_e, p, K, temperature) where {T} =
     ConstitutiveContext{T}(ctx.kin, ctx.J, ctx.J_n, ctx.ρ0, ctx.ρ, T(ρ_e), ctx.α, ctx.e, T(p), T(K),
-                           T(temperature), ctx.c, ctx.D, ctx.εp)
+                           T(temperature), ctx.c, ctx.c0, ctx.D, ctx.εp)
 
 
 # ---------------------------------------------------------------------------- #

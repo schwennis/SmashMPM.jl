@@ -27,9 +27,11 @@ function read_args()
         "--impact_angle";     arg_type = Float64; default = 30.0;      help = "deg, 0 = head-on"
 
         "--damage";           arg_type = String;  default = "BA94";    range_tester = in(("BA94", "BA95"));    help = "BA94 or BA95"
-        "--weibull_k";        arg_type = Float64; default = 3e35;      help = "basalt (1/m^3)"
+        "--weibull_k";        arg_type = Float64; default = 0.0;       help = "basalt (1/m^3), 0: 3e35 (BA94) or 6e34 (BA95, fitted for tau_c = 1.45e-6, dx = 1.2e-3)"
         "--weibull_m";        arg_type = Float64; default = 8.5;       help = "basalt"
-        "--lag";              arg_type = Float64; default = 2.0;       help = "delay of the stress response, tau = lag dx / c"
+        "--lag";              arg_type = Float64; default = 2.0;       help = "BA94: delay of the stress response, tau = lag dx / c"
+        "--tau_c";            arg_type = Float64; default = 1.45e-6;   help = "BA95: delayed damage, 1 / (maximum damage rate) in s, 0 = no delay"
+        "--delay_a";          arg_type = Float64; default = 10.0;      help = "BA95: delayed damage, sharpness of the rate limit"
 
         "--fracture_contact"; arg_type = Bool;    default = true;      help = "false: no contact, bodies stick together"
         "--split";            arg_type = Bool;    default = true;      help = "separate field for the second crack flank"
@@ -39,7 +41,9 @@ function read_args()
         "--mu_crack";         arg_type = Float64; default = 0.6
         "--mu_dust";          arg_type = Float64; default = 0.6
     end
-    return (; parse_args(ARGS, s; as_symbols = true)...)
+    args = parse_args(ARGS, s; as_symbols = true)
+    iszero(args[:weibull_k]) && (args[:weibull_k] = args[:damage] == "BA95" ? 6e34 : 3e35)
+    return (; args...)
 end
 
 const args = read_args()
@@ -59,7 +63,7 @@ end
 # ---------------------------------------------------------------------------- #
 grady_kipp(E, k, m) = args.damage == "BA94" ?
     GradyKipp94Damage{Float64}(; E, k, m, lag = args.lag, stretch = 5.1, rs_factor = 1.0) :
-    GradyKipp95Damage{Float64}(; E, k, m, lag = args.lag)
+    GradyKipp95Damage{Float64}(; E, k, m, tau_c = args.tau_c, a = args.delay_a)
 
 basalt = Basalt(damage     = grady_kipp(53.1e9, args.weibull_k, args.weibull_m),
                 plasticity = J2Plasticity(σ_y0 = 3.5e9),

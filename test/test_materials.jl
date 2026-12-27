@@ -537,7 +537,7 @@ end
     # Growth law with three known flaws
     dmf = GradyKipp95Damage{Float64}(E = 53.1e9, m = 8.5, k = 3.0e39, flaws = Float32[1e-4, 2e-4, 4e-4])
     st  = S.GradyKipp95State(0.0, Int32(1), Int32(3))
-    upd(st, p, dt) = S.update_damage(dmf, st, zero(M3), 0.0, (p = p, kin = k(dt), c = c))
+    upd(st, p, dt) = S.update_damage(dmf, st, zero(M3), 0.0, (p = p, kin = k(dt), c = c, c0 = c))
     @test upd(st, 1e9, 1e-7) == st                                  # compression: no growth
     @test upd(st, -0.9e-4 * dmf.E, 1e-7) == st                      # below the weakest flaw
     @test upd(S.init_state(dmf), -1e-2 * dmf.E, 1.0).D == 0         # flawless particle
@@ -555,20 +555,46 @@ end
     # via p / (1 - D_act), while tension uses p directly.
     st_h  = S.GradyKipp95State(0.5, Int32(1), Int32(3))
     s_dev = 0.9e-4 * dmf.E * M3(1, 0, 0, 0, -0.5, 0, 0, 0, -0.5)    # σ_max = 0.9e-4 E
-    @test S.update_damage(dmf, st_h, s_dev, 0.0, (p = 0.0, kin = k(1e-7), c = c)) == st_h
-    @test S.update_damage(dmf, st_h, 1.2 * s_dev, 0.0, (p = 0.0, kin = k(1e-7), c = c)).D > 0.5
+    @test S.update_damage(dmf, st_h, s_dev, 0.0, (p = 0.0, kin = k(1e-7), c = c, c0 = c)) == st_h
+    @test S.update_damage(dmf, st_h, 1.2 * s_dev, 0.0, (p = 0.0, kin = k(1e-7), c = c, c0 = c)).D > 0.5
     s_comp = 1.5e-4 * dmf.E * M3(1, 0, 0, 0, -0.5, 0, 0, 0, -0.5)   # max_eig(s) = 1.5e-4 E
     p_comp = 0.4e-4 * dmf.E                                         # undamaged: 1.1e-4 E > ε_1; at D_act=0.5: 0.7e-4 E < ε_1
-    @test S.update_damage(dmf, st, s_comp, 0.0, (p = p_comp, kin = k(1e-7), c = c)).D > 0
-    @test S.update_damage(dmf, st_h, s_comp, 0.0, (p = p_comp, kin = k(1e-7), c = c)) == st_h
+    @test S.update_damage(dmf, st, s_comp, 0.0, (p = p_comp, kin = k(1e-7), c = c, c0 = c)).D > 0
+    @test S.update_damage(dmf, st_h, s_comp, 0.0, (p = p_comp, kin = k(1e-7), c = c, c0 = c)) == st_h
     st_full = S.GradyKipp95State(0.5, 1.0, Int32(1), Int32(3))
-    st_full_upd = S.update_damage(dmf, st_full, s_comp, 0.0, (p = p_comp, kin = k(1e-7), c = c))
+    st_full_upd = S.update_damage(dmf, st_full, s_comp, 0.0, (p = p_comp, kin = k(1e-7), c = c, c0 = c))
     @test isfinite(st_full_upd.D) && st_full_upd.D == 0.5
 
     # delayed response: the strength sees the acting damage D_act, export / contact see D
     st_lag = S.GradyKipp95State(0.9, 0.3, Int32(1), Int32(3))
     @test S.damage_variable(st_lag) == 0.9 && S.strength_damage(st_lag) == 0.3
     @test S.strength_damage(S.ShearDamageState(0.4)) == 0.4 && S.strength_damage(S.NullState()) == 0
+
+    # delayed damage: dD_act/dt = (1 - exp(-a (D - D_act))) / τ, τ = max(tau_c, min_cells dx / c)
+    delayed(; kw...) = GradyKipp95Damage{Float64}(; E = 53.1e9, m = 8.5, k = 3.0e39, kw...)
+    dx, tau = k(1.0).dx, 1e-3                                        # tau >> dx / c: lower bound inactive
+    dmd = delayed(tau_c = tau)
+    follow(dm, D_act, D, dt) = S.delayed_damage(dm, D_act, D, k(dt), c)
+    @test follow(dm, 0.2, 0.7, 1e-9) == 0.7                          # tau_c = 0: immediate
+    rate(Δ) = (follow(dmd, 0.9 - Δ, 0.9, 1e-6tau) - (0.9 - Δ)) / 1e-6tau
+    @test all(Δ -> isapprox(rate(Δ), (1 - exp(-10Δ)) / tau; rtol = 1e-4), (0.01, 0.1, 0.5, 0.9))
+    @test all(dt -> follow(dmd, 0.0, 1.0, dt) <= dt / tau, tau .* (0.01, 0.1, 0.5, 1.0))   # bounded rate
+    @test foldl((D_act, _) -> follow(dmd, D_act, 1.0, tau / 50), 1:50; init = 0.0) ≈
+          follow(dmd, 0.0, 1.0, tau)                                 # independent of the time step
+    @test 0.99 < follow(dmd, 0.0, 1.0, 1.25tau) < 1 && follow(dmd, 0.0, 1.0, 1.0) == 1    # no overshoot
+    @test follow(dmd, 0.3, 0.9, 0.0) == 0.3                          # dt = 0 (stress export): unchanged
+    # lower bound: a cell needs at least the crack crossing time dx / c_g; also without tau_c
+    @test follow(delayed(min_cells = 2.5), 0.0, 1.0, 1e-7) == follow(delayed(tau_c = 2.5dx / c), 0.0, 1.0, 1e-7)
+    @test delayed(tau_c = tau).min_cells == 2.5 && delayed().min_cells == 0
+    # ... with the wave speed of the intact material, not the one of the damaged particle
+    dmc = GradyKipp95Damage{Float64}(E = 53.1e9, m = 8.5, k = 3.0e39, min_cells = 2.5, flaws = Float32[1e-4])
+    acting(c_loc) = S.update_damage(dmc, S.GradyKipp95State(1.0, 0.2, Int32(1), Int32(1)), zero(M3), 0.0,
+                                    (p = 0.0, kin = k(1e-7), c = c_loc, c0 = c)).D_act
+    @test 0.2 < acting(c) < 1 && acting(0.6c) == acting(c)
+    @test follow(delayed(tau_c = 1e-12), 0.0, 1.0, 1e-7) == follow(delayed(tau_c = 2.5dx / c), 0.0, 1.0, 1e-7)
+    @test upd(S.GradyKipp95State(0.0, Int32(1), Int32(3)), -1e-3 * dmf.E, 1.0).D_act == 1
+    @test_throws ArgumentError delayed(tau_c = -1.0)
+    @test_throws ArgumentError delayed(a = 0.0)
 
     st_d = S.GradyKipp95State(0.25, Int32(1), Int32(3))
     @test S.degradation(dm, st_d) == 0.75
@@ -977,12 +1003,12 @@ end
         end
     end
 
-    # Lag: a yield surface that contains D uses the ACTING damage D_act. A point whose cracks
+    # Delay: a yield surface that contains D uses the ACTING damage D_act. A point whose cracks
     # have grown (D = 1) but whose stress has not yet responded (D_act = 0) still has the
     # intact strength; with D_act = 1 it is rubble. (Flawless state: the damage does not
     # evolve, so only the t_n value matters.)
     lag_mat = Basalt(Float64; plasticity = LundborgPlasticity,
-                     damage = GradyKipp95Damage{Float64}(E = 53.1e9, m = 8.5, k = 3.0e39, lag = 0.5))
+                     damage = GradyKipp95Damage{Float64}(E = 53.1e9, m = 8.5, k = 3.0e39, tau_c = 1e-6))
     with_gk(st, D, D_act) = remake_state(st; damage_state = S.GradyKipp95State(D, D_act, Int32(1), Int32(0)))
     st_i = initial_material_state(lag_mat)
     Cc = 1e6 * @SMatrix([0.0 1.0 0.0; 1.0 0.0 0.0; 0.0 0.0 0.0])          # shear far beyond Y_d

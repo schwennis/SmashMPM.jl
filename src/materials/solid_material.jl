@@ -27,8 +27,8 @@
 #   2. Porosity        α = update_porosity(porosity, …)
 #   3. Thermodynamics  (f_ρ, f_p, Δp) = coupling(porosity_{n+1}, plasticity_n, damage_n)
 #                      p_s, c_b, ∂p_s/∂e = EoS(f_ρ ρ, e_n),   p = p_s / f_p + Δp
-#                      -> ctx = ConstitutiveContext(kin, J, J_n, ρ0, ρ, ρ_e, α, e_n, p, K, θ, c_n, D_n, εp_n)
-#                         (D_n = strength_damage: the ACTING damage of models with a lag)
+#                      -> ctx = ConstitutiveContext(kin, J, J_n, ρ0, ρ, ρ_e, α, e_n, p, K, θ, c_n, c_0, D_n, εp_n)
+#                         (D_n = strength_damage: the ACTING damage of models with a delay)
 #   4. Elastic trial   s_tr, el_tr, G = elastic_trial(elasticity, el_n, kin)
 #   5. Plasticity      s, pl = return_map(plasticity, pl_n, s_tr, G, ctx)
 #                      el    = consistent_elastic_state(elasticity, el_tr, s, kin)
@@ -261,7 +261,8 @@ end
     #    for strength and damage, start of the linearized energy update)
     th  = coupled_eos(mat, st, ρ, coupling(mat, por_st, st.plastic_state, st.damage_state, T))
     ctx = ConstitutiveContext{T}(kin, J, J_n, ρ0, ρ, th.ρ_e, T(distension(por_st)), st.e, th.p, th.K,
-                                 th.temperature, st.c, T(strength_damage(st.damage_state)),
+                                 th.temperature, st.c, T(reference_wavespeed(mat)),
+                                 T(strength_damage(st.damage_state)),
                                  T(equivalent_plastic_strain(st.plastic_state)))
 
     # 4. Elastic predictor

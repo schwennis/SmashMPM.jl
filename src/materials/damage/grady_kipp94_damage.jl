@@ -38,8 +38,9 @@
 # tensor is degraded and stays correct for yield surfaces that contain D.
 #
 # Stress degradation (Eq. 14): deviator and tension scaled with (1 - D), compression
-# unchanged. The optional delayed response (`lag`, acting damage D_act) and the
-# "fractured" bookkeeping (D_frac, J_max) are the same as in GradyKipp95Damage.
+# unchanged. The optional delayed response relaxes the acting damage D_act towards D with
+# τ = lag Δx / c (GradyKipp95Damage uses delayed damage with a bounded rate instead). The
+# "fractured" bookkeeping (D_frac, J_max) is the same as in GradyKipp95Damage.
 #
 # Storage: the per-particle data are two scalars (ε_i and ln A_i) in the state,
 # no flaw array. The model itself is isbits; init_states returns a copy that holds

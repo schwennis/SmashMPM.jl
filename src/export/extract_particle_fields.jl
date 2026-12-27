@@ -17,6 +17,8 @@
 #   mat_state/e                       (N,)    specific internal energy
 #   mat_state/eps_p                   (N,)    equivalent plastic strain (0 without plasticity)
 #   mat_state/damage                  (N,)    damage variable D (0 without damage)
+#   mat_state/damage_acting           (N,)    damage that stress and fracture contact see (D_act of the
+#                                             models with a delayed response, otherwise = damage)
 #   mat_state/distension              (N,)    distension α = ρ_s / ρ (only with a porosity model)
 #   mat_state/eos_state/p             (N,)    pressure of the EoS (porous: matrix pressure p_s)
 #   mat_state/elastic_state/s         (N,9)   deviatoric stress    (HypoElasticity)
@@ -128,6 +130,8 @@ function _state_fields(ms::AbstractVector{<:SolidMaterialState{T}}) where {T}
         "mat_state/eps_p"  => [T(equivalent_plastic_strain(s.plastic_state)) for s in ms],
         "mat_state/damage" => [T(max(damage_variable(s.plastic_state),
                                      damage_variable(s.damage_state))) for s in ms],
+        "mat_state/damage_acting" => [T(max(damage_variable(s.plastic_state),
+                                            strength_damage(s.damage_state))) for s in ms],
     )
     for (name, arr) in _eos_fields([s.eos_state for s in ms])
         fields["mat_state/eos_state/" * name] = arr

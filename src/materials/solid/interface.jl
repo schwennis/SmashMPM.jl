@@ -83,7 +83,7 @@ init_states(component, rng, n_p, V) =
     strength_damage(dm_state) -> D_s ∈ [0, 1]
 
 Damage that a yield surface containing D sees (`ctx.D`). Default: `damage_variable`.
-Models with a delayed stress response (Grady-Kipp, Yan with `lag > 0`) return the
+Models with a delayed stress response (`tau_c > 0` or `lag > 0`) return the
 ACTING damage D_act, so the strength follows the same delay as the deviator
 degradation and the tensile pressure.
 """

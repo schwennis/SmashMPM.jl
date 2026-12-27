@@ -143,8 +143,11 @@ function main()
     masses = fragment_masses(target, args.D_full, args.link_factor * 1.5 * dx, args.min_particles) ./ M_T
 
     @printf("%s, t = %.2f µs\n", basename(file), 1e6 * t)
-    @printf("damage %s, k = %s, m = %s, lag = %s, dx = %s, %s, heating %s\n",
-            (params[k] for k in ("damage", "weibull_k", "weibull_m", "lag", "dx", "transfer", "heating"))...)
+    # BA95 runs from before the delayed damage have no tau_c
+    delay = params["damage"] == "BA95" && haskey(params, "tau_c") ? "tau_c" : "lag"
+    @printf("damage %s, k = %s, m = %s, %s = %s, dx = %s, %s, heating %s\n",
+            params["damage"], params["weibull_k"], params["weibull_m"], delay, params[delay],
+            (params[k] for k in ("dx", "transfer", "heating"))...)
     @printf("mean damage:      %.3f\n", sum(target.mass .* target.D) / M_T)
     @printf("fully damaged:    %.1f %% of M_T\n", 100 * damaged / M_T)
     @printf("fragments:        %d\n", length(masses))

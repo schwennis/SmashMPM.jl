@@ -17,7 +17,7 @@
 #   dD^⅓/dt = n_act c_g / R_s,   D <= n_act / n_f   (cap as in Benz & Asphaug)
 #
 # lag > 0: the stress is degraded with an acting damage D_act that relaxes towards D
-# with τ = lag dx / c (same as GradyKipp95Damage, see there). Yan et al. degrade the
+# with τ = lag dx / c (same as GradyKipp94Damage). Yan et al. degrade the
 # stress one step late (Sec. 4.1.5); lag ≈ 0.5 corresponds to that at CFL ≈ 0.4.
 struct YanGradyKippDamage{T} <: AbstractDamage
     E::T

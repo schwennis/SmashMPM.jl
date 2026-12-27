@@ -58,6 +58,15 @@ xmf(path) = read(replace(path, ".h5" => ".xmf"), String)
         @test occursin("<Grid Name=\"ParticleSet1\"", xmf(path)) && occursin("<Grid Name=\"ParticleSet2\"", xmf(path))
     end
 
+    @testset "damage and acting damage" begin
+        # models with a delayed response: D and the damage that the stress sees (D_act)
+        mat = Basalt(Float64)
+        st  = SmashMPM.remake_state(SmashMPM.initial_material_state(mat);
+                                    damage_state = GradyKipp95State(0.9, 0.3, Int32(1), Int32(3)))
+        f   = SmashMPM._state_fields([st])
+        @test f["mat_state/damage"] == [0.9] && f["mat_state/damage_acting"] == [0.3]
+    end
+
     @testset "grid nodes ($name)" for name in keys(models)
         model = models[name]
         g     = model.grid
