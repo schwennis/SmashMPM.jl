@@ -33,6 +33,7 @@ JuliaLocalPreferences.toml
 
 
 # hdf5, jld2, and other binary output files
+output/
 *.h5
 *.jld2
 *.xmf
