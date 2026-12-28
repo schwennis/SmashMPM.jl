@@ -138,7 +138,8 @@ end
 
 Runs the model up to `model.t_max`. The exporter writes the start, every
 `exporter.interval` and t_max; the export times are stops of the time stepping
-(hit exactly). Stops early after `max_steps` steps. `timer` measures the steps and
+(hit exactly). `AsyncExporter(exporter)` writes in the background.
+Stops early after `max_steps` steps. `timer` measures the steps and
 exports, see `benchmark_solve!`.
 """
 function solve!(model::MPMModel, exporter::AbstractExporter = NoExporter();
@@ -157,28 +158,32 @@ function solve!(model::MPMModel, exporter::AbstractExporter = NoExporter();
     t_start = model.t
     step = 0
 
-    if exporting
-        record_export!(timer, @elapsed write_output(exporter, model, step, model.t))
-        println("Exported initial state at time $(format_sim_time(model.t)) (step $step).")
-    end
-
-    real_time_start = time()
-    while model.t < model.t_max && step < max_steps
-        dt = step!(model, Δ, timer)
-        step += 1
-
-        # step! snaps the time exactly onto the stops, so no tolerance is needed. >= is the
-        # exact complement of the loop condition: the last state is always exported, once.
-        on_export = model.t >= model.t_max || (Δ > zero(T) && model.t == round(model.t / Δ) * Δ)
-
-        if exporting && on_export
-            elapsed_real_time = time() - real_time_start
-            eta_seconds = elapsed_real_time / (model.t - t_start) * (model.t_max - model.t)
-
+    try
+        if exporting
             record_export!(timer, @elapsed write_output(exporter, model, step, model.t))
-            println("Exported output at time $(format_sim_time(model.t)) (step $step, current dt: $(format_sim_time(dt))). eta: $(format_eta(eta_seconds))")
-            flush(stdout)
+            println("Exported initial state at time $(format_sim_time(model.t)) (step $step).")
         end
+
+        real_time_start = time()
+        while model.t < model.t_max && step < max_steps
+            dt = step!(model, Δ, timer)
+            step += 1
+
+            # step! snaps the time exactly onto the stops, so no tolerance is needed. >= is the
+            # exact complement of the loop condition: the last state is always exported, once.
+            on_export = model.t >= model.t_max || (Δ > zero(T) && model.t == round(model.t / Δ) * Δ)
+
+            if exporting && on_export
+                elapsed_real_time = time() - real_time_start
+                eta_seconds = elapsed_real_time / (model.t - t_start) * (model.t_max - model.t)
+
+                record_export!(timer, @elapsed write_output(exporter, model, step, model.t))
+                println("Exported output at time $(format_sim_time(model.t)) (step $step, current dt: $(format_sim_time(dt))). eta: $(format_eta(eta_seconds))")
+                flush(stdout)
+            end
+        end
+    finally
+        finish_output(exporter)         # AsyncExporter: the last file is complete, also after an error
     end
 
     return model
