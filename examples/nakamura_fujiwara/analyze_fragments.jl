@@ -34,6 +34,7 @@ function read_set(file, i)
     h5open(file) do f
         g = f["particles/ParticleSet$i"]
         return (x    = [SVector{3}(c) for c in eachcol(read(g["position"]))],
+                v    = [SVector{3}(c) for c in eachcol(read(g["velocity"]))],
                 mass = read(g["mass"]),
                 D    = read(g["mat_state/damage"]))
     end
@@ -160,4 +161,5 @@ function main()
     println("plots in $plot_dir")
 end
 
-main()
+# plot_sweep.jl includes this file for its functions only
+abspath(PROGRAM_FILE) == @__FILE__() && main()
