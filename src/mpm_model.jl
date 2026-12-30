@@ -103,11 +103,13 @@ end
 
 # Every field to the CPU (each stays sparse / dense as it is)
 function grid_to_cpu(grid::MultiFieldGrid)
+    fields = map(grid_to_cpu, grid.fields)
     return MultiFieldGrid(
-        map(grid_to_cpu, grid.fields),
+        fields,
         isnothing(grid.mass_gradient) ? nothing : map(g -> adapt(Array, g), grid.mass_gradient),
         grid.set_field,
         fracture_to_cpu(grid.fracture),
+        ContactNodes(fields, !isnothing(grid.mass_gradient)),       # work lists: rebuilt every step
         grid.origin,
         grid.inv_dx
     )

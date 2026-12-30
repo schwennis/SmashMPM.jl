@@ -78,7 +78,7 @@ include("contact.jl")
 export AbstractContact, NoContact, BardenhagenContact, FractureContact
 export AbstractNormals, SplineMassGradient, ParticleMassGradient
 export fracture_field_usage
-export apply_contact!, ContactStage, BeforeKick, AfterKick
+export prepare_contact!, apply_contact!, ContactStage, BeforeKick, AfterKick
 
 include("setup/geometry.jl")
 include("setup/mesh.jl")

@@ -77,6 +77,17 @@ include("grids/grid_access.jl")
 # One kernel per node operation for both grid types: the launch runs over
 # node_range(grid) and the kernel finds the global node index with node_index
 # (see grid_access.jl). Kick, external forces, walls and self-gravity use it.
+# Work-group sizes of launches whose size changes from step to step. The CPU backend (PoCL)
+# derives the size from the ndrange and compiles the kernel again for every new one, which
+# takes longer than the kernel itself: fixed size there. GPUs choose it from the kernel.
+tile_kernel(kernel::K, backend) where {K} = kernel(backend)                             # ndrange (TILE_VOLUME, n)
+tile_kernel(kernel::K, backend::CPU) where {K} = kernel(backend, (TILE_VOLUME, 1))
+list_kernel(kernel::K, backend) where {K} = kernel(backend)                             # ndrange n
+list_kernel(kernel::K, backend::CPU) where {K} = kernel(backend, TILE_VOLUME)
+
+_node_kernel(kernel::K, ::DenseGrid, backend) where {K}  = kernel(backend)
+_node_kernel(kernel::K, ::SparseGrid, backend) where {K} = tile_kernel(kernel, backend)
+
 """
     launch_on_nodes!(kernel, grid, args...)
 
@@ -87,7 +98,7 @@ function launch_on_nodes!(kernel::K, grid::SingleFieldGrid, args...) where {K}
     range = node_range(grid)
     prod(range) == 0 && return nothing
     backend = KernelAbstractions.get_backend(grid.state_write.mass)
-    kernel(backend)(write_access(grid), args...; ndrange = range)
+    _node_kernel(kernel, grid, backend)(write_access(grid), args...; ndrange = range)
     KernelAbstractions.synchronize(backend)
     return nothing
 end

@@ -227,6 +227,7 @@ function build_mpm_model(bodies::Tuple{Vararg{Body}}, setup::SimulationSetup{G, 
 
     # -- initial dt/2 kick --
     initial_dt = min(courant_timestep(model), model.t_max)
+    prepare_contact!(model.contact, model.grid, model.particle_sets, model.shapefunction)
     apply_contact!(model.contact, model.grid, model.transfer, BeforeKick())
     grid_kick!(model.grid, T(0.5) * initial_dt) # half time step
     apply_contact!(model.contact, model.grid, model.transfer, AfterKick(T(0.5) * initial_dt))

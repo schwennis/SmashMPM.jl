@@ -226,7 +226,9 @@ The mass gradient ∇m of the normals comes from
 | `normals` | Notes |
 |---|---|
 | `SplineMassGradient()` (default) | gradient of the B-spline interpolant of the nodal masses, only at contact nodes: no extra cost in the P2G, best normals on curved surfaces |
-| `ParticleMassGradient()` | Σ m_p ∇N_I scattered by the P2G (as in the paper), slightly sharper at edges, ~1/3 more P2G work |
+| `ParticleMassGradient()` | Σ m_p ∇N_I of the particles (as in the paper), slightly sharper at edges; scattered by a separate particle loop after the P2G, only to the contact nodes |
+
+The nodes where at least two fields take part are collected once per step into work lists (`prepare_contact!`), sorted by the number of fields. Only these nodes are visited by the contact; nodes with two or three fields get a node law compiled for exactly that many fields.
 
 Every `Body` is one contact group: its parts (e.g. the materials of a multi-material projectile) share one field and stay welded together, different bodies get different fields.
 

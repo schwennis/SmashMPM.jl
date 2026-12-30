@@ -177,9 +177,6 @@
         p_update = N * mass * v_node
         f_update = -N * vol_new * M_inv(spline, inv_dx) * (σ * r_rel)
         scatter!(grid_write_p, idx, N * mass, p_update, f_update)
-        # contact (MultiFieldGrid only, otherwise compiled away): mass gradient of
-        # the body, m_p ∇N_I with the APIC gradient ∇N_I = N M⁻¹ (x_I - x_p)
-        scatter_contact!(grid_write_p, idx, (N * mass * M_inv(spline, inv_dx)) * r_rel)
         if heating
             # deposited energy relative to the read velocity u_I of the node (same u_I for
             # all particles of the node and in mixing_loss!): Galilean invariant

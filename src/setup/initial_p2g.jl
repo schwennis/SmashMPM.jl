@@ -40,7 +40,6 @@
 
         p_update = N * (mass * vel + mass * affine * r_rel) # Stress isnt calculated yet, so we need the factor m
         scatter!(grid, idx, N * mass, p_update)
-        scatter_contact!(grid, idx, (N * mass * M_inv(spline, inv_dx)) * r_rel)   # MultiFieldGrid only
     end
     return nothing
 end

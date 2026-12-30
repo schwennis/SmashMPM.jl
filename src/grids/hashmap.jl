@@ -147,8 +147,8 @@ Returns tile index or 0 if the tile is not registered
 
     for _ in 1:capacity(map)
         idx = Int(slot) + 1
-        current = map.keys[idx]
-        current == key       && return Int(map.values[idx])
+        current = @inbounds map.keys[idx]           # idx ≤ capacity (mask)
+        current == key       && return Int(@inbounds map.values[idx])
         current == EMPTY_KEY && return 0
         slot = (slot + one(UInt64)) & mask
     end

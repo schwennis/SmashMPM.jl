@@ -270,6 +270,30 @@ end
     G === SparseGrid && @test all(f -> S.missed_count(f.map_read) == 0, g.fields)
 end
 
+@testset "Side field mass of the damage data against the particles ($(nameof(G)))" for G in (DenseGrid, SparseGrid)
+    # mX = Σ N m_p over the particles that wrote to the split / dust field of the node
+    model = run!(cracked_bar(FractureContact(); grid_type = G), 6)
+    g, fr = model.grid, model.grid.fracture
+    S.g2p2g!(model, model.dt_previous)
+    prepare_contact!(model.contact, g, model.particle_sets, model.shapefunction)
+    base, d = g.fields[1], fr.damage_write[1]
+    ref = zeros(size(d.mX))
+    for (s, ps) in enumerate(model.particle_sets), p in eachindex(ps.particles.mass)
+        x     = S.grid_position(ps.particles.pos[p], g.inv_dx, g.origin)
+        b     = S.get_support_base(model.shapefunction, x)
+        a     = S.write_access(base)
+        cache = S.stencil_cache(a, model.shapefunction, b)
+        for dk in 0:2, dj in 0:2, di in 0:2
+            S._mask_slot(fr.masks[s][p], di + 3 * (dj + 3 * dk)) == 0 && continue
+            node = Tuple(b) .+ (di, dj, dk)
+            I, _ = S.node_slot(a, cache, node...)
+            ref[I...] += S.shapefunction(model.shapefunction, x - V3(node)) * ps.particles.mass[p]
+        end
+    end
+    @test maximum(ref) > 0
+    @test maximum(abs, d.mX .- ref) < 1e-13 * maximum(ref)
+end
+
 @testset "A new crack is split one step after its damage reaches the grid ($(nameof(G)))" for
         G in (DenseGrid, SparseGrid)
     # step 1 scatters the damage, step 2 has no winners yet: the nodal damage gradient decides

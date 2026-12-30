@@ -107,9 +107,11 @@ function step!(model::MPMModel, Δ = zero(typeof(model.t)), timer::AbstractStepT
     dt_new = rest <= dt_c ? rest : rest < 2 * dt_c ? rest / 2 : dt_c
     lap!(timer, :courant)
 
-    # Contact between the fields of a MultiFieldGrid (src/contact.jl): the impact on the
+    # Contact between the fields of a MultiFieldGrid (src/contact.jl): find the contact nodes
+    # (once, the masses do not change until the next P2G), then the impact on the
     # momentum of the P2G, then the contact force on the kicked momentum (before the walls)
     dt_kick = T(0.5)*(dt + dt_new)
+    prepare_contact!(model.contact, model.grid, model.particle_sets, model.shapefunction)
     apply_contact!(model.contact, model.grid, model.transfer, BeforeKick())
     lap!(timer, :contact)
     grid_kick!(model.grid, dt_kick)

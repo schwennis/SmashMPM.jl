@@ -58,7 +58,7 @@ end
     bx = Int(tile_coord(i) != st.ti)
     by = Int(tile_coord(j) != st.tj)
     bz = Int(tile_coord(k) != st.tk)
-    return Int(st.t[1 + bx + 2 * by + 4 * bz])
+    return Int(@inbounds st.t[1 + bx + 2 * by + 4 * bz])        # bx, by, bz ∈ {0, 1}
 end
 
 
@@ -81,25 +81,16 @@ end
 #   node_index(access, I) -> (i, j, k)                inverse of node_slot
 #
 # `idx` is a tuple that indexes the state arrays directly (state.mass[idx...]).
-#
-# `contact` is the per-node data a contact algorithm needs from the P2G
-# (see scatter_contact! below). It is `nothing` for every single-field grid,
-# only the write access of a MultiFieldGrid field carries it.
 
-struct DenseAccess{S, C}
+struct DenseAccess{S}
     state::S                # StructArray{GridNode}, indexed by (i, j, k)
-    contact::C              # contact data of the P2G (nothing: no contact)
 end
 
-struct SparseAccess{S, M <: AbstractTileMap, B, C}
+struct SparseAccess{S, M <: AbstractTileMap, B}
     state::S                # StructArray{GridNode}, indexed by (l, t)
     map::M                  # tile map that belongs to `state`
     nodes::B                # IndexBox of the existing nodes (nothing: unbounded)
-    contact::C              # contact data of the P2G (nothing: no contact)
 end
-
-DenseAccess(state) = DenseAccess(state, nothing)
-SparseAccess(state, map, nodes) = SparseAccess(state, map, nodes, nothing)
 
 Adapt.@adapt_structure DenseAccess
 Adapt.@adapt_structure SparseAccess
@@ -114,10 +105,6 @@ write_access(g::SparseGrid) = SparseAccess(g.state_write, g.map_write, g.nodes)
 # the set (grids/multi_field_grid.jl).
 read_access(g::AbstractGrid, s)  = read_access(g)
 write_access(g::AbstractGrid, s) = write_access(g)
-
-"""Copy of a grid access with the contact data `c` (used by the MultiFieldGrid)."""
-with_contact(a::DenseAccess, c)  = DenseAccess(a.state, c)
-with_contact(a::SparseAccess, c) = SparseAccess(a.state, a.map, a.nodes, c)
 
 # node status returned by node_slot
 const NODE_OK       = 0     # node exists
@@ -172,10 +159,13 @@ exists there (DenseGrid: inside the array; SparseGrid: tile active).
 end
 
 # ---- node data -------------------------------------------------------------- #
-@inline node_mass(g, idx)     = g.state.mass[idx...]
-@inline node_momentum(g, idx) = g.state.momentum[idx...]
-@inline node_force(g, idx)    = g.state.force[idx...]
-@inline node_e_mix(g, idx)    = g.state.e_mix[idx...]
+# No bounds checks here and in the atomic adds: `idx` always comes from node_slot /
+# lookup_node (only used if the node exists) or from the node range of the state.
+# `julia --check-bounds=yes` turns them on again.
+@inline node_mass(g, idx)     = @inbounds g.state.mass[idx...]
+@inline node_momentum(g, idx) = @inbounds g.state.momentum[idx...]
+@inline node_force(g, idx)    = @inbounds g.state.force[idx...]
+@inline node_e_mix(g, idx)    = @inbounds g.state.e_mix[idx...]
 
 """Set the momentum of a node (not atomic: for loops over the nodes)."""
 @inline function set_momentum!(g, idx, p)
@@ -200,8 +190,8 @@ the P2G (all particles of a node) and `mixing_loss!` see the same value.
 end
 
 # explicit index forms, so the atomic macro never sees a splat
-@inline atomic_add!(a, (i, j, k)::NTuple{3, Int}, v) = (@atomic :monotonic a[i, j, k] += v; nothing)
-@inline atomic_add!(a, (l, t)::NTuple{2, Int}, v)    = (@atomic :monotonic a[l, t] += v; nothing)
+@inline atomic_add!(a, (i, j, k)::NTuple{3, Int}, v) = (@inbounds @atomic :monotonic a[i, j, k] += v; nothing)
+@inline atomic_add!(a, (l, t)::NTuple{2, Int}, v)    = (@inbounds @atomic :monotonic a[l, t] += v; nothing)
 
 """Atomically add mass `dm` and momentum `p` to a node (initial P2G, no stress yet)."""
 @inline function scatter!(g, idx, dm, p::SVector{3})
@@ -237,20 +227,9 @@ end
     return nothing
 end
 
-"""
-    scatter_contact!(g, idx, m_grad)
-
-Hand the contribution `m_grad = m_p ∇N_I(x_p)` of a particle to the mass gradient
-of the node to the contact data of the access (see `MassGradient`). Without
-contact data (every single-field grid) this compiles to nothing, so the P2G
-kernels can always call it.
-"""
-@inline scatter_contact!(g, idx, m_grad) = _scatter_contact!(g.contact, idx, m_grad)
-@inline _scatter_contact!(::Nothing, idx, m_grad) = nothing
-
 # explicit index forms, as atomic_add!
-@inline atomic_max!(a, (i, j, k)::NTuple{3, Int}, v) = (@atomic :monotonic a[i, j, k] max v; nothing)
-@inline atomic_max!(a, (l, t)::NTuple{2, Int}, v)    = (@atomic :monotonic a[l, t] max v; nothing)
+@inline atomic_max!(a, (i, j, k)::NTuple{3, Int}, v) = (@inbounds @atomic :monotonic a[i, j, k] max v; nothing)
+@inline atomic_max!(a, (l, t)::NTuple{2, Int}, v)    = (@inbounds @atomic :monotonic a[l, t] max v; nothing)
 
 
 # ---- per-particle fields ---------------------------------------------------- #

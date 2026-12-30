@@ -118,6 +118,9 @@ three_bodies(T = Float64) = ((a, b, c) = three_parts(T);
     (Body(a; velocity = (1, 0, 0)), Body(b; velocity = (1, 0, 0)), Body(c; velocity = (-1, 0, 0))))
 projectile_and_target(T = Float64) = ((a, b, c) = three_parts(T);
     (Body(a, b; velocity = (1, 0, 0)), Body(c; velocity = (-1, 0, 0))))
+# the same with the target half a cell in front of the projectile: contact from the first step
+touching_target(T = Float64) = (Body(three_parts(T)[1:2]...; velocity = (1, 0, 0)),
+    Body(Part(Sphere(radius = T(0.2), center = SVector{3, T}(0.2, 0.05, 0)), Aluminum(T)); velocity = (-1, 0, 0)))
 
 @testset "build_mpm_model: contact fields ($(nameof(G)))" for G in (DenseGrid, SparseGrid)
     setup(; kw...) = SimulationSetup(dx = 0.1, t_max = 1.0, grid_type = G,
@@ -150,14 +153,15 @@ end
     setup(; kw...) = SimulationSetup(dx = T(0.1), t_max = T(1), grid_type = G, transfer = PolyPIC(heating = true),
                                      domain = G === DenseGrid ? BoxDomain((-1, -1, -1), (1, 1, 1)) : OpenDomain(); kw...)
     model = with_logger(NullLogger()) do                # NeoHookean cannot take up heat (warning)
-        build_mpm_model(projectile_and_target(T), setup(contact = BardenhagenContact(μ = 0.3, normals = nm)))
+        build_mpm_model(touching_target(T), setup(contact = BardenhagenContact(μ = 0.3, normals = nm)))
     end
     g     = model.grid
-    # the P2G only scatters a mass gradient if the normals need it
+    # mass gradient buffers only if the normals need them; the P2G is that of a single grid
     @test isnothing(g.mass_gradient) == !(nm isa ParticleMassGradient)
-    @test isnothing(S.write_access(g, 1).contact) == !(nm isa ParticleMassGradient)
+    plain = with_logger(() -> build_mpm_model(projectile_and_target(T), setup()), NullLogger())
+    @test typeof(S.write_access(g, 1)) === typeof(S.write_access(plain.grid, 1))
 
-    # G2P2G of one particle into its field (incl. the mass gradient)
+    # G2P2G of one particle into its field
     for s in 1:3
         ps   = model.particle_sets[s]
         args = (1, ps.particles, ps.material, S.read_access(g, s), S.write_access(g, s),
@@ -166,9 +170,6 @@ end
         @test_call S.g2p2g_particle!(args...)
         @test allocs(S.g2p2g_particle!, args...) == 0
     end
-    # without contact the contact slot is `nothing`: the plain single-grid access
-    plain = with_logger(() -> build_mpm_model(projectile_and_target(T), setup()), NullLogger())
-    @test S.write_access(plain.grid, 1).contact === nothing
 
     # node law and node update (the code one thread of the contact kernel runs)
     m, v = (T(1), T(2)), (SVector{3, T}(1, 0, 0), SVector{3, T}(-1, 0.5, 0))
@@ -176,24 +177,81 @@ end
     @test_opt S.contact_node(model.contact, m, m .* v, gr)
     @test allocs(S.contact_node, model.contact, m, m .* v, gr) == 0
     states = map(f -> f.state_write, g.fields)
+    S.g2p2g!(model, model.dt_previous)
+    prepare_contact!(model.contact, g, model.particle_sets, model.shapefunction)
+    cn  = g.contact_nodes
+    loc = S.node_location(g, nm)
+    @test cn.counts[1] > 0
+    if nm isa ParticleMassGradient                  # particle loop of the mass gradient
+        args = (1, model.particle_sets[1].particles.pos, model.particle_sets[1].particles.mass, nothing,
+                (S._gradient_target(g, 1),), g.origin, g.inv_dx, model.shapefunction)
+        @test_opt S.scatter_gradient_particle!(args...)
+        @test_call S.scatter_gradient_particle!(args...)
+        @test allocs(S.scatter_gradient_particle!, args...) == 0
+    end
     for stage in (BeforeKick(), AfterKick())
         @test_opt S.contact_node(model.contact, m, m .* v, gr, stage)
-        args = if G === DenseGrid
-            (S.dense_contact_node!, (model.contact, stage, model.transfer, states, g.mass_gradient, 3, 3, 3, g.inv_dx))
-        else
-            maps = map(f -> f.map_write, g.fields)
-            (S.sparse_contact_node!, (model.contact, stage, model.transfer, states, g.mass_gradient, maps,
-                                      g.fields[1].nodes, maps[1].tile_keys, 1, 1, 1, g.inv_dx))
+        for class in (S.FewFields{2}(), S.AllFields{2}())
+            args = (model.contact, stage, model.transfer, loc, states, g.mass_gradient, g.inv_dx, class, cn.lists[1][1])
+            @test_opt S.contact_update!(args...)
+            @test_call S.contact_update!(args...)
+            @test allocs(S.contact_update!, args...) == 0
         end
-        @test_opt args[1](args[2]...)
-        @test_call args[1](args[2]...)
-        @test allocs(args[1], args[2]...) == 0
     end
 
     # host side: a whole step stays inferable and in T
     @test @inferred(step!(model)) isa T
     @test_opt target_modules = (SmashMPM,) apply_contact!(model.contact, g, model.transfer, AfterKick())
     @test all(x -> x isa T, energy_budget(model))
+end
+
+
+# ---------------------------------------------------------------------------- #
+#                            Contact nodes (work lists)                        #
+# ---------------------------------------------------------------------------- #
+@testset "Work lists and mass gradient against brute force ($(nameof(G)), $(nameof(typeof(c))))" for
+        G in (DenseGrid, SparseGrid),
+        c in (BardenhagenContact(normals = ParticleMassGradient()),
+              FractureContact(split = false, dust = false, normals = ParticleMassGradient()))
+    three   = (Body(three_parts(Float64)[1]; velocity = (1, 0, 0)), Body(three_parts(Float64)[2]; velocity = (1, 0, 0)), touching_target()[2])
+    model = run!(build_mpm_model(three, SimulationSetup(dx = 0.1, t_max = 10.0, dt_max = 1e-3, grid_type = G, contact = c,
+                 domain = default_domain(G, BoxDomain((-1, -1, -1), (1, 1, 1))))), 3)
+    g, cn = model.grid, model.grid.contact_nodes
+    @test_throws ErrorException apply_contact!(c, g, model.transfer, BeforeKick())      # lists of the last step
+    S.g2p2g!(model, model.dt_previous)
+    prepare_contact!(c, g, model.particle_sets, model.shapefunction)
+    N = S.n_fields(g)
+
+    # masses and gradients of all fields per node, directly from the particles (no damage: base fields)
+    ref = Dict{NTuple{3, Int}, Vector{Tuple{Float64, V3}}}()
+    for (s, ps) in enumerate(model.particle_sets), p in eachindex(ps.particles.mass)
+        x = S.grid_position(ps.particles.pos[p], g.inv_dx, g.origin)
+        b = S.get_support_base(model.shapefunction, x)
+        for I in Iterators.product(0:2, 0:2, 0:2)
+            node = Tuple(b) .+ I
+            Nw   = S.shapefunction(model.shapefunction, x - V3(node))
+            data = get!(() -> fill((0.0, zero(V3)), N), ref, node)
+            m, q = data[g.set_field[s]]
+            data[g.set_field[s]] = (m + Nw * ps.particles.mass[p],
+                                    q + Nw * ps.particles.mass[p] * S.M_inv(model.shapefunction, g.inv_dx) * (V3(node) - x) / g.inv_dx)
+        end
+    end
+    part(data) = (M = sum(first, data); findall(d -> S.takes_part(c, d[1], M), data))
+    expected   = Dict(node => part(data) for (node, data) in ref if length(part(data)) >= 2)
+
+    loc, found, e_grad = S.node_location(g), 0, 0.0
+    for (list, n, class) in zip(cn.lists, cn.counts, S.node_classes(Val(N))), e in view(list, 1:n)
+        ids  = S._entry_fields(class, e)
+        I    = S.field_index(loc, S._entry_node(e), ids[1])
+        node = G === DenseGrid ? I : S.node_index(g.fields[ids[1]].map_write.tile_keys[I[2]], I[1])
+        found += expected[node] == collect(ids)
+        for f in ids
+            q = g.mass_gradient[f][S.field_index(loc, S._entry_node(e), f)...]
+            e_grad = max(e_grad, norm(q - ref[node][f][2]) / maximum(d -> norm(d[2]), ref[node]))
+        end
+    end
+    @test found == length(expected) == sum(cn.counts) > 10      # every contact node exactly once, with its fields
+    @test e_grad < 1e-12
 end
 
 

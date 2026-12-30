@@ -23,8 +23,8 @@
 # of the base field of the group (whose tiles cover every particle of the group):
 #
 #   mD        Σ N m_p D_p                       nodal damage D_I = mD / (m_base + mX)
-#   mX        Σ N m_p of the particles in the   (m_base: mass of the base field there;
-#             split / dust fields                intact particles scatter nothing extra)
+#   mX        mass of the split / dust fields   (m_base: mass of the base field there);
+#             at the node                        summed on the grid after the P2G
 #   winner    particle with the largest |∇D_p|  key (|∇D_p| Float32 bits) << 32
 #                                                | set << 28 | particle, atomic max
 #   gD        ∇D_p of the winner                filled after the P2G
@@ -39,9 +39,10 @@
 #                  buffers swap; dust fields: tiles of the dust particles; split
 #                  fields: tiles of the damaged nodes of the (new) read state
 #   g2p2g!         G2P by mask, ∇D_p; P2G: field choice, scatter, damage data
-#   apply_contact! winners -> gD, then the node contact over all fields
+#   prepare_contact!  list of the contact nodes, mass gradient there; mX, winners -> gD
+#   apply_contact!    contact at the listed nodes
 #
-# Costs: an intact particle in the base field scatters nothing extra and only
+# Costs: an intact particle in the base field scatters nothing extra (a damaged one mD) and only
 # stores its mask / ∇D when they change / when it can be a winner. Every lookup
 # of the split / dust fields only happens for particles that use them; with
 # split = true an intact particle with ∇D_p ≠ 0 looks up the read damage at its
@@ -76,6 +77,12 @@ const _MASK_LO = 0x5555555555555555
     lo = mask & _MASK_LO
     hi = (mask >> 1) & _MASK_LO
     return slot == FIELD_SLOT_SPLIT ? (lo & ~hi) != 0 : (hi & ~lo) != 0
+end
+
+"""True if any of the `n_nodes` nodes uses `slot` (0, 1 or 2)."""
+@inline function _mask_uses(mask::UInt64, slot, n_nodes)
+    slot == FIELD_SLOT_BASE || return _mask_has(mask, slot)
+    return (mask | (mask >> 1)) & _MASK_LO != _mask_all(1, n_nodes)
 end
 
 """Mask with every one of `n_nodes` nodes in `slot`."""
@@ -189,7 +196,7 @@ function attach_fracture(c::FractureContact, grid::MultiFieldGrid, particle_sets
     (c.split | c.dust) || return grid       # stage 1: one fixed field per group, no field choice
     K  = fields_per_group(c)
     fr = FractureFields(c, grid.fields, map(f -> (f - 1) ÷ K + 1, grid.set_field), particle_sets)
-    return MultiFieldGrid(grid.fields, grid.mass_gradient, grid.set_field, fr, grid.origin, grid.inv_dx)
+    return MultiFieldGrid(grid.fields, grid.mass_gradient, grid.set_field, fr, grid.contact_nodes, grid.origin, grid.inv_dx)
 end
 
 _fit_fracture!(::Nothing, grid) = nothing
@@ -231,11 +238,11 @@ fracture_to_cpu(fr::FractureFields) = FractureFields(
 # Read / write access of one particle set: its three candidate fields (base,
 # split, dust; disabled ones repeat the base field) and the damage buffer of
 # its group. bind_g2p / bind_p2g turn them into accesses of one particle.
-struct FractureReadAccess{A, DS, MK}
+struct FractureReadAccess{A, DS, MK, C}
     fields::NTuple{3, A}
     damage::DS              # damage read buffer of the group
     masks::MK
-    split::Bool             # damage data in use (crack side field)
+    contact::C
 end
 struct FractureWriteAccess{A, DS, MK, GD, C}
     fields::NTuple{3, A}
@@ -251,20 +258,20 @@ Adapt.@adapt_structure FractureWriteAccess
 function _read_access(g::MultiFieldGrid, fr::FractureFields, s)
     f = fr.set_fields[s]
     return FractureReadAccess(map(i -> read_access(g.fields[i]), f), fr.damage_read[fr.set_group[s]], fr.masks[s],
-                              fr.contact.split)
+                              fr.contact)
 end
 function _write_access(g::MultiFieldGrid, fr::FractureFields, s)
     f = fr.set_fields[s]
-    acc = map(i -> _field_write_access(g.fields[i], g.mass_gradient, i), f)
+    acc = map(i -> write_access(g.fields[i]), f)
     return FractureWriteAccess(acc, fr.damage_write[fr.set_group[s]], fr.masks[s], fr.grad_D[s], s, fr.contact)
 end
 
 # one particle: G2P side
-struct BoundFractureRead{A, DS}
+struct BoundFractureRead{A, DS, C}
     fields::NTuple{3, A}
     damage::DS
     mask::UInt64            # fields of the last P2G
-    split::Bool
+    contact::C
 end
 # one particle: P2G side
 struct BoundFractureWrite{A, DS, R, MK, GD, C, T}
@@ -281,7 +288,7 @@ struct BoundFractureWrite{A, DS, R, MK, GD, C, T}
     mask_old::UInt64        # mask of the last P2G (stored only if it changes)
 end
 
-@inline bind_g2p(g::FractureReadAccess, p_idx) = BoundFractureRead(g.fields, g.damage, g.masks[p_idx], g.split)
+@inline bind_g2p(g::FractureReadAccess, p_idx) = BoundFractureRead(g.fields, g.damage, g.masks[p_idx], g.contact)
 
 @inline position_ok(g::Union{FractureReadAccess, FractureWriteAccess, BoundFractureRead}, pos) =
     position_ok(g.fields[1], pos)
@@ -294,7 +301,9 @@ struct FieldCache{C}
     w::Int                  # stencil width
     mask::UInt64
 end
-@inline _stencil_n(c::FieldCache, i, j, k) = (i - c.lo[1]) + c.w * ((j - c.lo[2]) + c.w * (k - c.lo[3]))
+# number (0-based) of a node in the stencil with the lowest node `lo` and width `w`
+@inline _stencil_n(lo, w, i, j, k) = (i - lo[1]) + w * ((j - lo[2]) + w * (k - lo[3]))
+@inline _stencil_n(c::FieldCache, i, j, k) = _stencil_n(c.lo, c.w, i, j, k)
 
 const EMPTY_STENCIL = StencilTiles(ntuple(_ -> Int32(0), Val(8)), 0, 0, 0)
 @inline _empty_cache(::DenseAccess)  = nothing
@@ -322,21 +331,24 @@ end
     _field_cache(g.fields, spline, base, wc.mask, true)
 
 # ---- node lookup: the field of the mask ------------------------------------- #
+# The index of a node carries the access of its field (chosen once per node with `pick`:
+# a run time index into the tuple of accesses would copy all of them to the stack)
 @inline function node_slot(g::BoundFractureRead, c::FieldCache, i, j, k)
     s = _mask_slot(c.mask, _stencil_n(c, i, j, k)) + 1
-    I, status = node_slot(g.fields[s], c.caches[s], i, j, k)
-    return (s, I), status
+    a = pick(g.fields, s)
+    I, status = node_slot(a, pick(c.caches, s), i, j, k)
+    return (a, I), status
 end
-@inline node_mass(g::BoundFractureRead, (s, I))     = g.fields[s].state.mass[I...]
-@inline node_momentum(g::BoundFractureRead, (s, I)) = g.fields[s].state.momentum[I...]
-@inline node_e_mix(g::BoundFractureRead, (s, I))    = g.fields[s].state.e_mix[I...]
+@inline node_mass(g::BoundFractureRead, (a, I))     = node_mass(a, I)
+@inline node_momentum(g::BoundFractureRead, (a, I)) = node_momentum(a, I)
+@inline node_e_mix(g::BoundFractureRead, (a, I))    = node_e_mix(a, I)
 
 # ---- G2P: ∇D_p -------------------------------------------------------------- #
 @inline init_field_data(::BoundFractureRead, ::Type{T}) where {T} =
     (zero(SVector{3, T}), zero(SVector{3, T}), zero(T), zero(T))     # Σ D ∇N, Σ ∇N, Σ N D, Σ N
 
 @inline function accumulate_field_data(g::BoundFractureRead, fd, c::FieldCache, i, j, k, N, grad_N)
-    g.split || return fd                    # ∇D only for the crack side choice
+    g.contact.split || return fd                    # ∇D only for the crack side choice
     I, status = node_slot(g.fields[1], c.caches[1], i, j, k)
     status == NODE_OK || return fd
     # the node has mass (the kernel only calls this for massive nodes of the read
@@ -384,7 +396,7 @@ end
         n = di + w * (dj + w * dk)
         s = _mask_slot(mask, n)
         s == FIELD_SLOT_BASE && continue
-        _, status = node_slot(g.fields[s + 1], c.caches[s + 1], c.lo[1] + di, c.lo[2] + dj, c.lo[3] + dk)
+        _, status = node_slot(pick(g.fields, s + 1), pick(c.caches, s + 1), c.lo[1] + di, c.lo[2] + dj, c.lo[3] + dk)
         status == NODE_INACTIVE && (mask &= ~(UInt64(0x3) << (2 * n)))
     end
     return mask
@@ -441,23 +453,22 @@ end
 
 @inline function node_slot(g::BoundFractureWrite, c::FieldCache, i, j, k)
     s = _mask_slot(c.mask, _stencil_n(c, i, j, k)) + 1
-    I, status = node_slot(g.fields[s], c.caches[s], i, j, k)
+    a = pick(g.fields, s)
+    I, status = node_slot(a, pick(c.caches, s), i, j, k)
     Ib, status_b = s == 1 ? (I, status) : node_slot(g.fields[1], c.caches[1], i, j, k)
-    return (s, I, Ib, status_b == NODE_OK), status
+    return (a, s, I, Ib, status_b == NODE_OK), status
 end
 
-@inline function scatter!(g::BoundFractureWrite, (s, I, Ib, base_ok), dm, p::SVector{3}, f::SVector{3})
-    scatter!(g.fields[s], I, dm, p, f)
+@inline function scatter!(g::BoundFractureWrite, (a, s, I, Ib, base_ok), dm, p::SVector{3}, f::SVector{3})
+    scatter!(a, I, dm, p, f)
     if g.contact.split & base_ok        # damage data of the group (base field layout)
         d = g.damage
-        s != 1     && atomic_add!(d.mX, Ib, dm)         # mass outside of the base field
         g.D    > 0 && atomic_add!(d.mD, Ib, dm * g.D)
         g.key  > 0 && atomic_max!(d.winner, Ib, g.key)
     end
     return nothing
 end
-@inline scatter_energy!(g::BoundFractureWrite, (s, I, Ib, ok), e) = scatter_energy!(g.fields[s], I, e)
-@inline scatter_contact!(g::BoundFractureWrite, (s, I, Ib, ok), m_grad) = scatter_contact!(g.fields[s], I, m_grad)
+@inline scatter_energy!(g::BoundFractureWrite, (a, s, I, Ib, ok), e) = scatter_energy!(a, I, e)
 
 @inline function finish_p2g!(g::BoundFractureWrite, c::FieldCache, p_idx)
     c.mask != g.mask_old && (g.masks[p_idx] = c.mask)
@@ -485,31 +496,16 @@ end
     return nothing
 end
 
-@kernel function dense_resolve_winners_kernel!(d, grad_D)
-    i, j, k = @index(Global, NTuple)
-    resolve_winner!(d, grad_D, (i, j, k))
-end
-@kernel function sparse_resolve_winners_kernel!(d, grad_D)
-    l, t = @index(Global, NTuple)
-    resolve_winner!(d, grad_D, (l, t))
+@kernel function resolve_winners_kernel!(base, d, grad_D)
+    I = @index(Global, Cartesian)
+    resolve_winner!(d, grad_D, Tuple(I))
 end
 
 function resolve_winners!(grid::MultiFieldGrid, fr::FractureFields)
     for g in 1:n_groups(fr)
-        _resolve_winners!(grid.fields[_base_field(fr, g)], fr.damage_write[g], fr.grad_D)
+        launch_on_nodes!(resolve_winners_kernel!, grid.fields[_base_field(fr, g)], fr.damage_write[g], fr.grad_D)
     end
     return nothing
-end
-function _resolve_winners!(base::DenseGrid, d, grad_D)
-    backend = KernelAbstractions.get_backend(d.mD)
-    dense_resolve_winners_kernel!(backend)(d, grad_D; ndrange = size(d.mD))
-    KernelAbstractions.synchronize(backend)
-end
-function _resolve_winners!(base::SparseGrid, d, grad_D)
-    base.n_active_write == 0 && return nothing
-    backend = KernelAbstractions.get_backend(d.mD)
-    sparse_resolve_winners_kernel!(backend)(d, grad_D; ndrange = (TILE_VOLUME, base.n_active_write))
-    KernelAbstractions.synchronize(backend)
 end
 
 
@@ -544,7 +540,7 @@ function _swap_damage!(fr::FractureFields, g, base::AbstractGrid, cols)
 end
 
 function _grid_reset!(grid::MultiFieldGrid, fr::FractureFields, particle_sets, spline, selected)
-    _clear_gradients!(grid.mass_gradient, grid.fields)
+    grid.contact_nodes.ready = false
     c = fr.contact
     for g in 1:n_groups(fr)
         in_group = map((sg, sel) -> (sg == g) & sel, fr.set_group, selected)
@@ -585,7 +581,7 @@ function _reset_split!(field::SparseGrid, base::SparseGrid, d_read, c)
     activate_tiles!(field) do map
         n == 0 && return nothing
         backend = KernelAbstractions.get_backend(d_read.mD)
-        flag_split_tiles_kernel!(backend)(map, d_read, base.state_read.mass, base.map_read.tile_keys, D_split;
+        tile_kernel(flag_split_tiles_kernel!, backend)(map, d_read, base.state_read.mass, base.map_read.tile_keys, D_split;
                                           ndrange = (TILE_VOLUME, n))
         KernelAbstractions.synchronize(backend)
     end
@@ -595,8 +591,43 @@ end
 # ---------------------------------------------------------------------------- #
 #                                   Contact                                    #
 # ---------------------------------------------------------------------------- #
-function apply_contact!(contact::FractureContact, grid::MultiFieldGrid, transfer, stage)
-    # ∇D_I once per step, after the P2G (the field choice of the next step uses it)
-    stage isa BeforeKick && !isnothing(grid.fracture) && contact.split && resolve_winners!(grid, grid.fracture)
-    return node_contact!(contact, grid, transfer, stage)
+function prepare_contact!(contact::FractureContact, grid::MultiFieldGrid, particle_sets, spline)
+    prepare_contact_nodes!(contact, grid, particle_sets, spline)
+    # damage data of the group once per step, after the P2G (for the field choice of the next step)
+    if !isnothing(grid.fracture) && contact.split
+        sum_side_mass!(grid, grid.fracture)
+        resolve_winners!(grid, grid.fracture)
+    end
+    return nothing
 end
+
+# Mass of the split and dust fields at the nodes of the base field. It is already on the
+# grid: summed here instead of a further atomic add per particle and node in the P2G. A node
+# with mass in one of these fields lies in a shared tile, everywhere else mX stays 0.
+@kernel function side_mass_kernel!(mX, loc, base, sides, masses)
+    node = @index(Global, Linear)
+    sum_side_mass_node!(mX, loc, base, sides, masses, node)
+end
+@inline function sum_side_mass_node!(mX, loc, base, sides::Tuple, masses::Tuple, node)
+    I = field_index(loc, node, base)
+    _exists(I) || return nothing
+    @inbounds mX[I...] = sum(map((f, m) -> _node_value(m, field_index(loc, node, f)), sides, masses))
+    return nothing
+end
+
+function sum_side_mass!(grid::MultiFieldGrid, fr::FractureFields)
+    loc = node_location(grid)
+    n_nodes(loc, grid) == 0 && return nothing
+    backend = KernelAbstractions.get_backend(first(grid.fields).state_write.mass)
+    for g in 1:n_groups(fr)
+        sides  = fr.contact.dust ? (_split_field(fr, g), _dust_field(fr, g)) : (_split_field(fr, g),)
+        masses = map(f -> grid.fields[f].state_write.mass, sides)
+        list_kernel(side_mass_kernel!, backend)(fr.damage_write[g].mX, loc, _base_field(fr, g), sides, masses;
+                                                ndrange = n_nodes(loc, grid))
+    end
+    KernelAbstractions.synchronize(backend)
+    return nothing
+end
+
+# mass gradient: the candidate fields of the set and the field masks of the last P2G
+_particle_fields(grid::MultiFieldGrid, fr::FractureFields, s) = fr.set_fields[s], fr.masks[s]
