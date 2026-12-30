@@ -189,6 +189,13 @@ solve!(model, AsyncExporter(HDF5Exporter(interval = 1e-7)))
 An exporter of your own is a subtype of `AbstractExporter` with a field `interval` and a method
 `write_output(exporter, model, step, time)`; it works with `AsyncExporter` without further code.
 
+### Particle sorting
+
+`SimulationSetup(sort_interval = n)` sorts the particles of every set in Morton order of the grid nodes at the start
+and then every `n` steps (default 0: never), so neighbours in space stay neighbours in memory. It needs a second copy of
+the particle arrays. The physics does not change, but the position of a particle in the arrays does: use `id` to follow
+a particle over several outputs. `benchmark_solve!` lists the cost as the phase `particle_sort`.
+
 ## Transfer schemes
 
 The particle-grid transfer is chosen in the `SimulationSetup`:

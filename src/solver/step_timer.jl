@@ -30,7 +30,7 @@ struct NoTimer <: AbstractStepTimer end
 
 """Phases of a time step in the order of `step!` (`:contact` is the sum of both stages)."""
 const STEP_PHASES = (:g2p2g, :mixing_loss, :external_forces, :courant, :contact,
-                     :grid_kick, :boundary_conditions, :grid_reset)
+                     :grid_kick, :boundary_conditions, :particle_sort, :grid_reset)
 const N_PHASES = length(STEP_PHASES)
 
 """Measurements of one time step. Times in ns; GC time is part of the phase it occurred in."""

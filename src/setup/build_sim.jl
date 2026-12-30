@@ -21,7 +21,8 @@ Everything `build_mpm_model` needs besides the bodies.
 | `transfer` | `APIC()` | `APIC()` / `PolyPIC()`, each optionally with `heating = true` |
 | `contact` | `NoContact()` | `NoContact()`: all bodies share one grid; otherwise every body gets its own velocity field |
 | `seed` | 0 | seed of randomly initialized material states (e.g. flaws) |
-| `particle_buffer` | `false` | `true`: every particle set gets a reorder buffer of its size (for sorting) |
+| `sort_interval` | 0 | sort the particles in Morton order every n steps (0: never); allocates the reorder buffers |
+| `particle_buffer` | `false` | `true`: reorder buffers without automatic sorting (for your own `sort_particles!` calls) |
 | `backend` | `CPU()` | |
 """
 @kwdef struct SimulationSetup{G, BC, EF, SF, B, T, DM, TR, CT}
@@ -43,6 +44,7 @@ Everything `build_mpm_model` needs besides the bodies.
     transfer::TR = APIC()
     contact::CT = NoContact()
     seed::Int = 0
+    sort_interval::Int = 0
     particle_buffer::Bool = false
 
     # Backend
@@ -118,6 +120,8 @@ function _check_setup(setup::SimulationSetup)
         throw(ArgumentError("a boundary condition (e.g. NoSlipBoundary) needs walls: use domain = BoxDomain(lo, hi)"))
     setup.domain isa OpenDomain && setup.grid_type <: DenseGrid &&
         throw(ArgumentError("a DenseGrid needs a BoxDomain: use domain = BoxDomain(lo, hi) or grid_type = SparseGrid"))
+    setup.sort_interval >= 0 ||
+        throw(ArgumentError("sort_interval must be >= 0, got $(setup.sort_interval)"))
     return nothing
 end
 
@@ -186,7 +190,7 @@ function build_mpm_model(bodies::Tuple{Vararg{Body}}, setup::SimulationSetup{G, 
         # arrays inside the material (flaws) go to the backend as well: adapt(backend, x)
         # walks the nested structs (Adapt.@adapt_structure) and converts every array
         particle_set = SoAParticleSet(particle_vector, adapt(setup.backend, material), setup.backend;
-                                      buffer = setup.particle_buffer)
+                                      buffer = setup.particle_buffer || setup.sort_interval > 0)
 
         return (
             set    = particle_set,
@@ -223,6 +227,7 @@ function build_mpm_model(bodies::Tuple{Vararg{Body}}, setup::SimulationSetup{G, 
         t_max               = setup.t_max,
         dt_max              = setup.dt_max,
         cfl_number          = setup.cfl_number,
+        sort_interval       = setup.sort_interval,
     )
 
     # -- initial dt/2 kick --
@@ -232,6 +237,7 @@ function build_mpm_model(bodies::Tuple{Vararg{Body}}, setup::SimulationSetup{G, 
     grid_kick!(model.grid, T(0.5) * initial_dt) # half time step
     apply_contact!(model.contact, model.grid, model.transfer, AfterKick(T(0.5) * initial_dt))
     apply_boundary_condition!(model.boundary_conditions, model.grid, model.t)
+    model.sort_interval > 0 && sort_particles!(model)
     grid_reset!(model.grid, model.particle_sets, model.shapefunction)
     model.dt_previous = initial_dt
 

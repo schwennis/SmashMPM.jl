@@ -25,6 +25,9 @@
     dt_max::T = 0.001
     dt_previous::T = 0.0
     cfl_number::T = 0.4
+
+    sort_interval::Int = 0              # Morton sort of the particles every n steps, 0: never
+    steps_since_sort::Int = 0
 end
 
 
@@ -57,7 +60,9 @@ function model_to_cpu(model::MPMModel)
         t_max = model.t_max,
         dt_previous = model.dt_previous,
         dt_max = model.dt_max,
-        cfl_number = model.cfl_number
+        cfl_number = model.cfl_number,
+        sort_interval = model.sort_interval,
+        steps_since_sort = model.steps_since_sort
     )
     return cpu_model
 end

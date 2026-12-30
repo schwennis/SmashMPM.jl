@@ -42,6 +42,7 @@ const TEST_FILES = [
     "self_gravity",
     "contact",
     "fracture_contact",
+    "morton_sort",
     "friction_heat",
     "export",
 ]

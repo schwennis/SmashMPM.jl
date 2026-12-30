@@ -123,6 +123,11 @@ function step!(model::MPMModel, Δ = zero(typeof(model.t)), timer::AbstractStepT
     apply_boundary_condition!(model.boundary_conditions, model.grid, model.t)
     lap!(timer, :boundary_conditions)
 
+    # Morton sort every sort_interval steps. Nothing on the grid refers to a particle index
+    # here, and grid_reset! then numbers the new tiles in the order of the sorted particles.
+    sort_if_due!(model)
+    lap!(timer, :particle_sort)
+
     # Reset grid for next step, swaps read <-> write and rebuilds tile maps
     grid_reset!(model.grid, model.particle_sets, model.shapefunction)
     lap!(timer, :grid_reset)

@@ -6,6 +6,7 @@ using LinearAlgebra
 using Random
 
 using KernelAbstractions
+import AcceleratedKernels as AK
 using Adapt
 using Atomix
 using Atomix: @atomic
@@ -92,6 +93,9 @@ export Clamp
 
 include("mpm_model.jl")
 export MPMModel
+
+include("particles/morton_sort.jl")          # needs the grids and the model
+export sort_particles!
 
 include("setup/initial_p2g.jl")
 
