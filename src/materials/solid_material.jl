@@ -39,7 +39,7 @@
 #                      (g = 1 if the yield surface already contains D)
 #   8. Viscosity       q = viscous_pressure(viscosity, kin, c_n)   (0 in expanded fragments)
 #   9. Energy          heat = [½(τ_n + τ_{n+1}) : D dt - ΔW_el] / ρ0
-#                      e    = e_n + heat - (½(p_n + p_{n+1}) + q)(J - J_n) / ρ0   (trapezoidal, implicit in p)
+#                      e    = e_n + heat - ½(p_n + p_{n+1} + q_n + q_{n+1})(J - J_n) / ρ0   (trapezoidal, implicit in p)
 #  10. EoS correction  p_{n+1} = acting_pressure(plasticity, damage, (p_s + ∂p_s/∂e Δe) / f_p + Δp_{n+1})
 #                      (default: degrade_pressure of the damage model; Collins: tensile cap)
 #                      (fractured: no tension, p_{n+1} >= 0)
@@ -100,18 +100,19 @@ Base.@kwdef struct SolidMaterialState{T, EoSState <: AbstractEoSState, POState, 
     elastic_state::ELState
     plastic_state::PLState
     damage_state::DMState
+    q::T = zero(c)                      # artificial viscosity that acted in the last kick (energy update)
 end
 
 """
     remake_state(st::SolidMaterialState; c, e, eos_state, porosity_state, elastic_state,
-                 plastic_state, damage_state)
+                 plastic_state, damage_state, q)
 
 Copy of `st` with the given fields replaced.
 """
 @inline remake_state(st::SolidMaterialState; c = st.c, e = st.e, eos_state = st.eos_state,
                      porosity_state = st.porosity_state, elastic_state = st.elastic_state,
-                     plastic_state = st.plastic_state, damage_state = st.damage_state) =
-    SolidMaterialState(c, e, eos_state, porosity_state, elastic_state, plastic_state, damage_state)
+                     plastic_state = st.plastic_state, damage_state = st.damage_state, q = st.q) =
+    SolidMaterialState(c, e, eos_state, porosity_state, elastic_state, plastic_state, damage_state, q)
 
 
 # ---------------------------------------------------------------------------- #
@@ -124,14 +125,14 @@ Copy of `st` with the given fields replaced.
 @inline function initial_material_state(mat::SolidMaterial{T}) where {T}
     return SolidMaterialState(T(reference_wavespeed(mat)), zero(T),
                               init_state(mat.eos), init_state(mat.porosity), init_state(mat.elasticity),
-                              init_state(mat.plasticity), init_state(mat.damage))
+                              init_state(mat.plasticity), init_state(mat.damage), zero(T))
 end
 
 function initial_material_state(mat::SolidMaterial{T}, rng, n_p, V) where {T}
     return SolidMaterialState(T(reference_wavespeed(mat)), zero(T),
                               init_state(mat.eos, rng, n_p, V), init_state(mat.porosity, rng, n_p, V),
                               init_state(mat.elasticity, rng, n_p, V), init_state(mat.plasticity, rng, n_p, V),
-                              init_state(mat.damage, rng, n_p, V))
+                              init_state(mat.damage, rng, n_p, V), zero(T))
 end
 
 # All particles of a body at once. Every stateful slot may couple its initial states
@@ -144,7 +145,7 @@ function initial_material_states(mat::SolidMaterial{T}, rng, n_p, V) where {T}
     dm,  dm_st  = init_states(mat.damage, rng, n_p, V)
     mat_body = SolidMaterial(eos, por, el, pl, dm, mat.viscosity, mat.ρ)
     c0       = T(reference_wavespeed(mat))
-    states   = [SolidMaterialState(c0, zero(T), eos_st[i], por_st[i], el_st[i], pl_st[i], dm_st[i])
+    states   = [SolidMaterialState(c0, zero(T), eos_st[i], por_st[i], el_st[i], pl_st[i], dm_st[i], zero(T))
                 for i in 1:n_p]
     return mat_body, states
 end
@@ -330,7 +331,11 @@ end
     heat  = (T(0.5) * dt * dot(τ_n + τ_np1, D) - (W_np1 - W_n)) / ρ0
 
     # 9b. Volume work, trapezoidal in p:  Δv = 1/ρ_{n+1} - 1/ρ_n = (J - J_n) / ρ0
-    #     e = e_n + heat - (½(p_n + p_{n+1}) + q) Δv,   p_{n+1} = p_s(ρ_e, e) / f_p + Δp_{n+1}
+    #     e = e_n + heat - ½(p_n + p_{n+1} + q_n + q_{n+1}) Δv,   p_{n+1} = p_s(ρ_e, e) / f_p + Δp_{n+1}
+    #     q trapezoidal as well: a stress acts in the kick between two velocities, so half of
+    #     its work belongs to the strain increment before the kick (this step) and half to the
+    #     one after it (next step). With q_{n+1} alone the heat of a shock is too large by
+    #     O(dt), because the kick itself already slows down the compression.
     #     Predictor with p_n, then one linearized correction p(e) ≈ p* + k (e - e*):
     #     e = e* - ½ (p* - p_n) Δv / (1 + ½ k Δv)
     #     p is the bulk pressure, so the crush work of the pores (p Δv while α drops) and
@@ -340,7 +345,7 @@ end
     dpde   = th.dpde_s / th.f_p                                         # ∂p/∂e of the bulk pressure
     Δv     = (det(F) - J_n) / ρ0
     p_n    = T(acting_pressure(mat, st.damage_state, p_n_raw))  # pressure that acted at t_n
-    e_pred = st.e + heat - (p_n + q) * Δv
+    e_pred = st.e + heat - (p_n + T(0.5) * (st.q + q)) * Δv
 
     p_raw  = T(pressure(th.eos_0)) / th.f_p + Δp_np1 + dpde * (e_pred - st.e)   # p(ρ_e, e*) linearized in e
     p_pred = T(acting_pressure(mat, dm_st, p_raw))
@@ -376,7 +381,7 @@ end
     c   = sqrt(c_b^2 + g * 4G / (3ρ))
     σ   = s - (p + q) * I3
 
-    return σ, SolidMaterialState(c, e, eos_st, por_st, el_st, pl_st, dm_st)
+    return σ, SolidMaterialState(c, e, eos_st, por_st, el_st, pl_st, dm_st, q)
 end
 
 
