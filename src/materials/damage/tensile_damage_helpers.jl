@@ -4,13 +4,48 @@
 # Used by GradyKipp94Damage, GradyKipp95Damage and YanGradyKippDamage.
 
 
-# Relaxation of the acting damage towards D with τ = lag dx / c (exact for constant D).
-# Requires a field `lag` of the damage model; lag = 0: D_act = D (immediate response).
-@inline function relax_acting_damage(dm, D_act::T, D::T, kin, c) where {T}
-    iszero(dm.lag) && return D
-    D_act >= D && return D
-    τ = dm.lag * T(kin.dx) / max(T(c), eps(T))
-    return D_act + (D - D_act) * (one(T) - exp(-T(kin.dt) / τ))
+# Delayed damage (regularization with the bounded damage rate of Allix & Deü 1997):
+#   The crack density D grows with the law of the model, but the stress is degraded with
+#   an "acting" damage D_act that follows D with a bounded rate:
+#       dD_act/dt = (1 - exp(-a (D - D_act))) / τ  <=  1/τ
+#       τ = max(tau_c, min_cells Δx / c0)            c0: wave speed of the intact material
+#   tau_c is a physical time. With the wave speed it introduces the length c tau_c,
+#   which does not change with the grid. The grid has to resolve it, therefore the lower
+#   bound: with min_cells = c0 / c_g (default) a crack needs at least the time Δx / c_g to
+#   cross a cell. If the bound is active (coarse grids, large bodies) τ ∝ Δx again, i.e.
+#   the delay is purely numerical.
+#   Difference to Allix & Deü: there the damage rate is driven by the momentary load, here
+#   by the stored, irreversible crack density D. D_act therefore keeps growing towards D
+#   after unloading: cracks that have grown always reach the stress, only later. In this
+#   respect the model is a viscous regularization with a second damage variable.
+#   Why: D can grow from 0 to 1 within a fraction of Δx / c (many active or implicit
+#   flaws). If the stress follows immediately, a particle sheds its load onto its neighbour
+#   before elastic waves can redistribute it, the neighbour fails next, and the damage runs
+#   as finger-like cracks along the diverging shock. A smaller time step does not help.
+#   D_act acts on everything that concerns the stress: the deviator (degradation), the
+#   tensile pressure, `is_fractured`, and yield surfaces that contain D (Collins, Lundborg)
+#   through `strength_damage`. `damage_variable` (export) is D.
+#
+# Acting damage after one step. For constant D the rate law has an exact solution: with
+# Δ = D - D_act, expm1(a Δ) decays like exp(-a t / τ). Thus D_act never overshoots D and
+# the result does not depend on how the time is divided into steps.
+# Requires the fields `tau_c`, `a` and `min_cells` of the damage model.
+@inline function delayed_damage(dm::AbstractDamage, D_act::T, D::T, kin, c0) where {T}
+    no_delay = iszero(dm.tau_c) && iszero(dm.min_cells)
+    (no_delay || D_act >= D) && return D
+    iszero(kin.dt) && return D_act                        # stress export
+    a = T(dm.a)
+    τ = max(T(dm.tau_c), T(dm.min_cells) * T(kin.dx) / max(T(c0), eps(T)))
+    Δ = log1p(expm1(a * (D - D_act)) * exp(-a * T(kin.dt) / τ)) / a
+    return max(D_act, D - Δ)
+end
+
+# Argument check of the constructors
+function check_delay(model, tau_c, a, min_cells)
+    tau_c >= 0     || throw(ArgumentError("$model: tau_c must be ≥ 0, got $tau_c"))
+    min_cells >= 0 || throw(ArgumentError("$model: min_cells must be ≥ 0, got $min_cells"))
+    0 < a <= 50    || throw(ArgumentError("$model: a must be in (0, 50], got $a"))   # exp(a) in Float32
+    return nothing
 end
 
 

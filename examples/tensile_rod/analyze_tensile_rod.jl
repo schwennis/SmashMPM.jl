@@ -231,6 +231,7 @@ end
 function analyze_run(dir, args)
     p    = read_params(dir)
     num(key) = parse(Float64, p[key])
+    num(key, default) = haskey(p, key) ? num(key) : default     # lag: older runs, tau_c ...: newer runs
     rate, dx = num("strain_rate"), num("dx")
     g    = GradyKipp(p)
     s    = read_series(joinpath(dir, "series.csv"))
@@ -253,7 +254,8 @@ function analyze_run(dir, args)
     foreach(f -> plot_slice(f, dx / num("ppc_1d"), plot_dir), args.all ? files : [last(files)])
 
     return (; dir = basename(rstrip(dir, '/')), damage = p["damage"], transfer = p["transfer"], heating = p["heating"],
-              contact = p["fracture_contact"], start = p["start"], rate, dx, lag = num("lag"),
+              contact = p["fracture_contact"], start = p["start"], rate, dx,
+              lag = num("lag", 0.0), tau_c = num("tau_c", 0.0), delay_a = num("delay_a", 10.0), min_cells = num("min_cells", -1.0),
               k = g.k, m = g.m, seed = parse(Int, p["seed"]), t_peak = s.t[i], eps_peak = s.eps_nominal[i], strength,
               imbalance, D_full = s.D_full[end], broken, n_fragments = length(masses),
               size = mean_size(masses, num("rho")), largest = isempty(masses) ? NaN : diameter(masses[1], num("rho")),
@@ -265,7 +267,8 @@ end
 # ---------------------------------------------------------------------------- #
 #                                 All runs                                     #
 # ---------------------------------------------------------------------------- #
-const TABLE = (:dir, :damage, :transfer, :heating, :contact, :start, :rate, :dx, :lag, :k, :m, :seed, :t_peak, :eps_peak, :strength, :imbalance,
+const TABLE = (:dir, :damage, :transfer, :heating, :contact, :start, :rate, :dx, :lag, :tau_c, :delay_a, :min_cells,
+               :k, :m, :seed, :t_peak, :eps_peak, :strength, :imbalance,
                :D_full, :broken, :n_fragments, :size, :largest, :strength_GK, :size_GK)
 
 function write_table(runs, file)
@@ -276,7 +279,7 @@ function write_table(runs, file)
 end
 
 # setup: everything except strain rate and seed; config: everything except the seed
-setup(r)    = (; r.damage, r.transfer, r.heating, r.contact, r.start, r.k, r.m, r.lag, r.dx)
+setup(r)    = (; r.damage, r.transfer, r.heating, r.contact, r.start, r.k, r.m, r.lag, r.tau_c, r.delay_a, r.min_cells, r.dx)
 config(r)   = (; setup(r)..., r.rate)
 without_dx(c) = Base.structdiff(c, NamedTuple{(:dx,)})
 grouped(runs, key) = [(c, filter(r -> key(r) == c, runs)) for c in sort!(unique(key.(runs)), by = Tuple)]

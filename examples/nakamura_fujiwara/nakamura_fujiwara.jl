@@ -11,7 +11,6 @@ using KernelAbstractions: CPU
 
 const R_T = 0.03                # target radius (m)
 const V_T = 4π / 3 * R_T^3      # volume that contains the flaws, needed for --phi
-const C_L = sqrt((26.7e9 + 4 / 3 * 23.1e9) / 2790)     # longitudinal wave speed of basalt (m/s), needed for --lag_tau
 
 function read_args()
     s = ArgParseSettings(description = "Nakamura & Fujiwara impact experiment")
@@ -35,12 +34,10 @@ function read_args()
         "--weibull_k";        arg_type = Float64; default = 0.0;       help = "basalt (1/m^3), 0: 3e35 (BA94, YAN) or 6e34 (BA95, fitted for tau_c = 1.45e-6, dx = 1.2e-3)"
         "--weibull_m";        arg_type = Float64; default = 8.5;       help = "basalt"
         "--phi";              arg_type = Float64; default = 0.0;       help = "ln(k V) / m of the target, sets k = exp(phi m) / V; 0: use --weibull_k"
-        "--lag";              arg_type = Float64; default = 2.0;       help = "BA94, YAN: delay of the stress response, tau = lag dx / c"
-        "--lag_tau";          arg_type = Float64; default = 0.0;       help = "BA94, YAN: the same delay in s, independent of dx (sets lag), 0: use --lag"
         "--stretch";          arg_type = Float64; default = 5.1;       help = "BA94: strongest / weakest explicit flaw of the target, 10: thresholds independent of dx"
-        "--tau_c";            arg_type = Float64; default = 1.45e-6;   help = "BA95: delayed damage, 1 / (maximum damage rate) in s, 0 = no delay"
-        "--delay_a";          arg_type = Float64; default = 10.0;      help = "BA95: delayed damage, sharpness of the rate limit"
-        "--min_cells";        arg_type = Float64; default = -1.0;      help = "BA95: lower bound of the delay, tau >= min_cells dx / c0, < 0: 1 / cg_factor (0 if tau_c = 0)"
+        "--tau_c";            arg_type = Float64; default = 1.45e-6;   help = "delayed damage, 1 / (maximum damage rate) in s, 0 = no delay"
+        "--delay_a";          arg_type = Float64; default = 10.0;      help = "delayed damage, sharpness of the rate limit"
+        "--min_cells";        arg_type = Float64; default = -1.0;      help = "lower bound of the delay, tau >= min_cells dx / c0, < 0: 1 / cg_factor (0 if tau_c = 0)"
         "--cg_factor";        arg_type = Float64; default = 0.4;       help = "crack speed of the target / longitudinal wave speed"
         "--rs_factor";        arg_type = Float64; default = 0.0;       help = "crack growth length of the target / dx, 0: 1.5 (BA95), 1.0 (BA94) or 0.31 (YAN)"
         "--n_tot";            arg_type = Float64; default = 1e10;      help = "YAN: number of flaws of a body, has to exceed 10^m and 100 times the particles"
@@ -64,7 +61,6 @@ function read_args()
         iszero(args[:weibull_k]) || error("set either --phi or --weibull_k, not both")
         args[:weibull_k] = exp(args[:phi] * args[:weibull_m]) / V_T
     end
-    args[:lag_tau] > 0 && (args[:lag] = args[:lag_tau] * C_L / args[:dx])
     iszero(args[:weibull_k]) && (args[:weibull_k] = args[:damage] == "BA95" ? 6e34 : 3e35)
     return (; args...)
 end
@@ -87,13 +83,14 @@ end
 # rs_factor = 0: default of the model
 function grady_kipp(E, k, m; stretch = 5.1, cg_factor = 0.4, rs_factor = 0.0)
     rs(default) = rs_factor > 0 ? rs_factor : default
-    if args.damage == "BA94"
-        return GradyKipp94Damage{Float64}(; E, k, m, cg_factor, rs_factor = rs(1.0), lag = args.lag, stretch)
-    elseif args.damage == "YAN"
-        return YanGradyKippDamage{Float64}(; E, k, m, cg_factor, rs_factor = rs(0.31), lag = args.lag, n_tot = args.n_tot)
-    end
     min_cells = args.min_cells >= 0 ? args.min_cells : (args.tau_c > 0 ? 1 / cg_factor : 0.0)
-    return GradyKipp95Damage{Float64}(; E, k, m, cg_factor, rs_factor = rs(1.5), tau_c = args.tau_c, a = args.delay_a, min_cells)
+    delay = (; args.tau_c, a = args.delay_a, min_cells)     # delayed damage, same for all models
+    if args.damage == "BA94"
+        return GradyKipp94Damage{Float64}(; E, k, m, cg_factor, rs_factor = rs(1.0), stretch, delay...)
+    elseif args.damage == "YAN"
+        return YanGradyKippDamage{Float64}(; E, k, m, cg_factor, rs_factor = rs(0.31), n_tot = args.n_tot, delay...)
+    end
+    return GradyKipp95Damage{Float64}(; E, k, m, cg_factor, rs_factor = rs(1.5), delay...)
 end
 
 viscosity = BulkViscosity(c_quad = args.visc_quad, c_lin = args.visc_lin)

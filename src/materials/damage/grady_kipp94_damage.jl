@@ -38,9 +38,9 @@
 # tensor is degraded and stays correct for yield surfaces that contain D.
 #
 # Stress degradation (Eq. 14): deviator and tension scaled with (1 - D), compression
-# unchanged. The optional delayed response relaxes the acting damage D_act towards D with
-# τ = lag Δx / c (GradyKipp95Damage uses delayed damage with a bounded rate instead). The
-# "fractured" bookkeeping (D_frac, J_max) is the same as in GradyKipp95Damage.
+# unchanged. Optional delayed damage: the acting damage D_act follows D with a bounded rate
+# (`delayed_damage` in tensile_damage_helpers.jl). The delay and the "fractured"
+# bookkeeping (D_frac, J_max) are the same as in GradyKipp95Damage.
 #
 # Storage: the per-particle data are two scalars (ε_i and ln A_i) in the state,
 # no flaw array. The model itself is isbits; init_states returns a copy that holds
@@ -57,14 +57,17 @@ struct GradyKipp94Damage{T} <: AbstractDamage
     rs_factor::T            # growth length R_s = rs_factor * dx
     D_frac::T               # D_act >= D_frac: particle counts as fractured
     J_max::T                # upper bound of det F for fractured particles
-    lag::T                  # delay of the stress response τ = lag * dx / c (0: immediate)
+    tau_c::T                # delayed damage: 1 / (maximum rate of D_act) in s
+    a::T                    # delayed damage: sharpness of the rate limit
+    min_cells::T            # lower bound of the delay, τ >= min_cells * dx / c0
     logA::T                 # ln(8π k / ((m+1)(m+2)(m+3))): implicit flaws for ε > ε_max
     ε_max::T                # largest explicit threshold of the body (set by init_states)
 end
 
 """
     GradyKipp94Damage{T}(; E, m, k, stretch = 10, cg_factor = 0.4, rs_factor = 1.5,
-                         D_frac = 0.99, J_max = 10, lag = 0)
+                         D_frac = 0.99, J_max = 10, tau_c = 0, a = 10,
+                         min_cells = tau_c > 0 ? 1 / cg_factor : 0)
 
 Grady-Kipp damage in the original variant of Benz & Asphaug (1994): one explicit
 flaw per particle plus implicit sub-particle flaws with a per-particle Weibull
@@ -74,25 +77,26 @@ coefficient k_i, so that explicit and implicit flaws add up to n(ε) = k ε^m.
 they recommend ≈ 10 for hypervelocity impacts). With N particles the explicit
 exponent is m_o = ln N / ln(stretch), capped at m (`stretch = 1`: no stretching).
 
-`rs_factor`, `cg_factor`, `D_frac`, `J_max` and `lag` have the same meaning as in
-[`GradyKipp95Damage`](@ref). For basalt BA94 (Tables II, III) use E = 53.1 GPa,
-m = 8.5, k = 5e28 cm⁻³ = 5e34 m⁻³.
+`rs_factor`, `cg_factor`, `D_frac`, `J_max` and the delayed damage (`tau_c`, `a`,
+`min_cells`) have the same meaning as in [`GradyKipp95Damage`](@ref).
+For basalt BA94 (Tables II, III) use E = 53.1 GPa, m = 8.5, k = 5e28 cm⁻³ = 5e34 m⁻³.
 
 The explicit flaws are drawn when the body is built (`init_states`).
 """
 function GradyKipp94Damage{T}(; E, m, k, stretch = 10.0, cg_factor = 0.4, rs_factor = 1.5,
-                              D_frac = 0.99, J_max = 10.0, lag = 0.0, ε_max = Inf) where {T}
-    lag >= 0     || throw(ArgumentError("GradyKipp94Damage: lag must be ≥ 0, got $lag"))
+                              D_frac = 0.99, J_max = 10.0, tau_c = 0.0, a = 10.0,
+                              min_cells = tau_c > 0 ? 1 / cg_factor : 0.0, ε_max = Inf) where {T}
+    check_delay("GradyKipp94Damage", tau_c, a, min_cells)
     stretch >= 1 || throw(ArgumentError("GradyKipp94Damage: stretch = ε_max/ε_min must be ≥ 1, got $stretch"))
     m, k = Float64(m), Float64(k)
     logA = log(8π * k / ((m + 1) * (m + 2) * (m + 3)))    # in Float64, k > floatmax(Float32)
     return GradyKipp94Damage{T}(T(E), m, k, Float64(stretch), T(cg_factor), T(rs_factor),
-                                T(D_frac), T(J_max), T(lag), T(logA), T(ε_max))
+                                T(D_frac), T(J_max), T(tau_c), T(a), T(min_cells), T(logA), T(ε_max))
 end
 
 struct GradyKipp94State{T}
     D::T                # crack density (damage variable)
-    D_act::T            # damage that degrades the stress (= D for lag = 0)
+    D_act::T            # damage that degrades the stress (= D without delay)
     ε_th::T             # activation strain of the explicit flaw ε_i (Inf: flawless)
     logA::T             # ln A_i = ln(8π k_i / ((m+1)(m+2)(m+3))) of the implicit flaws (-Inf: none)
 end
@@ -129,7 +133,7 @@ function init_states(dm::GradyKipp94Damage{T}, rng, n_p::Integer, V::Real) where
         states[i] = GradyKipp94State(zero(T), zero(T), T(ε_i), T(logA_i))
     end
     dm_body = GradyKipp94Damage{T}(dm.E, dm.m, dm.k, dm.stretch, dm.cg_factor, dm.rs_factor,
-                                   dm.D_frac, dm.J_max, dm.lag, dm.logA, T(ε_max))
+                                   dm.D_frac, dm.J_max, dm.tau_c, dm.a, dm.min_cells, dm.logA, T(ε_max))
     return dm_body, states
 end
 
@@ -182,6 +186,6 @@ end
         D    = min(cbrt(D) + ΔD13, one(T))^3         # damage never heals, D <= 1
     end
 
-    D_act = relax_acting_damage(dm, st.D_act, D, kin, c)
+    D_act = delayed_damage(dm, st.D_act, D, kin, ctx.c0)  # also follows when the flaw is not active
     return GradyKipp94State(D, D_act, st.ε_th, st.logA)
 end

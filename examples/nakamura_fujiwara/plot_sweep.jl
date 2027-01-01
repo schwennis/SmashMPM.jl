@@ -259,7 +259,8 @@ function sweep_main()
              && !(k == "lag_tau" && parse(Float64, params[k]) == 0)                 # not used
              && !(k in ("lag", "lag_tau", "stretch") && params["damage"] == "BA95" && !("damage" in vars))  # not used by the model
              && !(k == "stretch" && params["damage"] == "YAN" && !("damage" in vars))
-             && !(k in ("tau_c", "delay_a") && params["damage"] != "BA95" && !("damage" in vars))]
+             # older runs of BA94 and YAN used lag instead
+             && !(k in ("tau_c", "delay_a") && haskey(params, "lag") && params["damage"] != "BA95" && !("damage" in vars))]
     changed = [k for k in sort!(collect(keys(DEFAULTS))) if haskey(params, k) && !(k in vars) &&
                parse_value(params[k]) != DEFAULTS[k]]
     append!(fixed, changed)

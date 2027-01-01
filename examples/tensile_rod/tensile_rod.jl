@@ -1,6 +1,6 @@
 # Tensile test of a basalt rod (D = 1 cm, L = 3 cm) at constant strain rate.
 # 3D counterpart of test_cases/tensile_rod of miluphcuda (2D, dimensionless units),
-# with the material of examples/nakamura_fujiwara: same k, m, lag and contact defaults.
+# with the material of examples/nakamura_fujiwara: same m, delayed damage and contact defaults.
 #
 #   |<-grip->|<-flaw free->|<------- flawed gauge ------->|<-flaw free->|<-grip->|     x ->
 #  -15      -13           -11                             11            13       15 mm
@@ -9,8 +9,8 @@
 #   julia -t auto --project=examples examples/tensile_rod/tensile_rod.jl --strain_rate 100 178 316 562 1000 --seed 0 1 2 3 4
 #
 # Every combination of --strain_rate and --seed is one run with its own directory.
-# The directory name holds damage, start, k, m, lag, dx, rate and seed. For variants of anything
-# else (transfer, contact, geometry) use another --output_dir, or the older run is overwritten.
+# The directory name holds damage, start, k, m, tau_c, dx, rate and seed. For variants of anything
+# else (transfer, contact, geometry, delay_a, min_cells) use another --output_dir, or the older run is overwritten.
  
 using SmashMPM
 using ArgParse
@@ -46,7 +46,9 @@ function read_args()
         "--damage";           arg_type = String;  default = "BA95";    range_tester = in(("BA94", "BA95"));    help = "BA94 or BA95"
         "--weibull_k";        arg_type = Float64; default = 3e35;      help = "basalt (1/m^3)"
         "--weibull_m";        arg_type = Float64; default = 8.5;       help = "basalt"
-        "--lag";              arg_type = Float64; default = 2.0;       help = "delay of the stress response, tau = lag dx / c"
+        "--tau_c";            arg_type = Float64; default = 1.45e-6;   help = "delayed damage, 1 / (maximum damage rate) in s, 0 = no delay"
+        "--delay_a";          arg_type = Float64; default = 10.0;      help = "delayed damage, sharpness of the rate limit"
+        "--min_cells";        arg_type = Float64; default = -1.0;      help = "lower bound of the delay, tau >= min_cells dx / c0, < 0: 1 / cg_factor (0 if tau_c = 0)"
  
         "--fracture_contact"; arg_type = Bool;    default = true;      help = "false: no contact between crack flanks"
         "--split";            arg_type = Bool;    default = true;      help = "separate field for the second crack flank"
@@ -76,9 +78,12 @@ end
 const E_DAMAGE  = 53.1e9        # converts stress to strain in the damage model
 const CG_FACTOR = 0.4           # crack speed / longitudinal wave speed
  
+const MIN_CELLS = args.min_cells >= 0 ? args.min_cells : (args.tau_c > 0 ? 1 / CG_FACTOR : 0.0)
+const DELAY     = (; args.tau_c, a = args.delay_a, min_cells = MIN_CELLS)     # delayed damage
+ 
 grady_kipp(E, k, m) = args.damage == "BA94" ?
-    GradyKipp94Damage{Float64}(; E, k, m, lag = args.lag, cg_factor = CG_FACTOR, stretch = 5.1, rs_factor = 1.0) :
-    GradyKipp95Damage{Float64}(; E, k, m, lag = args.lag, cg_factor = CG_FACTOR)
+    GradyKipp94Damage{Float64}(; E, k, m, cg_factor = CG_FACTOR, stretch = 5.1, rs_factor = 1.0, DELAY...) :
+    GradyKipp95Damage{Float64}(; E, k, m, cg_factor = CG_FACTOR, DELAY...)
  
 make_basalt(damage) = Basalt(; damage, plasticity = J2Plasticity(σ_y0 = 3.5e9), viscosity = BulkViscosity())
  
@@ -149,7 +154,8 @@ function failure_time(rate)
     t_gk = ((m + 4) * α * rate^m)^(-1 / (m + 3))
     ε_min = (k * π * R^2 * 2X_FLAW)^(-1 / m)
     t_wave = args.start == "rest" ? X_HELD / C_B : 0.0
-    return max(t_gk, ε_min / rate) + args.lag * DX / C_L + t_wave
+    t_delay = max(args.tau_c, MIN_CELLS * DX / C_L)
+    return max(t_gk, ε_min / rate) + t_delay + t_wave
 end
  
 end_time(rate) = args.t_end > 0 ? args.t_end : 2 * failure_time(rate) + 6R / (CG_FACTOR * C_L)
@@ -201,8 +207,8 @@ end
  
 function run_rod(rate, seed)
     dir = mkpath(joinpath(args.output_dir,
-                          @sprintf("%s_%s_k%g_m%g_lag%g_dx%gmm_rate%g_seed%d", args.damage, args.start,
-                                   args.weibull_k, args.weibull_m, args.lag, 1e3 * DX, rate, seed)))
+                          @sprintf("%s_%s_k%g_m%g_tauc%gus_dx%gmm_rate%g_seed%d", args.damage, args.start,
+                                   args.weibull_k, args.weibull_m, 1e6 * args.tau_c, 1e3 * DX, rate, seed)))
     foreach(rm, filter(f -> startswith(basename(f), "rod_"), readdir(dir, join = true)))    # outputs of an older run
  
     transfer = args.transfer == "APIC" ? APIC(heating = args.heating) : PolyPIC(heating = args.heating)

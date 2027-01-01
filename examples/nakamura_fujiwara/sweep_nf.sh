@@ -58,8 +58,6 @@ PARAMS=(
     PHI:phi:phi
     DELAY_A:delay_a:a
     TAU_C:tau_c:tauc
-    LAG:lag:lag
-    LAG_TAU:lag_tau:lagtau
     STRETCH:stretch:stretch
     MIN_CELLS:min_cells:mincells
     CG_FACTOR:cg_factor:cg
@@ -174,19 +172,13 @@ if [[ -n "${PHI:-}" ]]; then
 fi
 
 # These would give identical runs. BA95 is the default of the Julia script.
-if [[ "${DAMAGE:-BA95}" != *BA95* ]] && { is_swept TAU_C || is_swept DELAY_A || is_swept MIN_CELLS; }; then
-    die "TAU_C, DELAY_A and MIN_CELLS only act with DAMAGE=BA95"
-fi
-if [[ "${DAMAGE:-BA95}" != *BA94* && "${DAMAGE:-BA95}" != *YAN* ]] && { is_swept LAG || is_swept LAG_TAU; }; then
-    die "LAG and LAG_TAU only act with DAMAGE=BA94 or YAN"
-fi
 if [[ "${DAMAGE:-BA95}" != *BA94* ]] && is_swept STRETCH; then
     die "STRETCH only acts with DAMAGE=BA94"
 fi
 if [[ "${DAMAGE:-BA95}" != *YAN* ]] && is_swept N_TOT; then
     die "N_TOT only acts with DAMAGE=YAN"
 fi
-[[ -z "${LAG:-}" || -z "${LAG_TAU:-}" ]] || die "set either LAG or LAG_TAU"
+[[ -z "${LAG:-}${LAG_TAU:-}" ]] || die "LAG and LAG_TAU no longer exist, use TAU_C, DELAY_A and MIN_CELLS"
 
 # m + 8.5 -> m8.5, split + false -> split-false, "" + BA95 -> BA95
 tag() {

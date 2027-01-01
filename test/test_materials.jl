@@ -667,11 +667,11 @@ end
     @test isbits(dm_b) && isbits(states[1])
 
     # flawless state: never activated
-    @test S.update_damage(dm, init_state(dm), zero(M3), 0.0, (p = -1e-2 * dm.E, kin = k(1.0), c = c)).D == 0
+    @test S.update_damage(dm, init_state(dm), zero(M3), 0.0, (p = -1e-2 * dm.E, kin = k(1.0), c = c, c0 = c)).D == 0
 
     # Growth law, Eq. (34), only the explicit flaw (ln A_i = -Inf): dD^⅓/dt = c_g / R_s
     st = S.GradyKipp94State(0.0, 1e-4, -Inf)
-    upd(dm, st, p, dt) = S.update_damage(dm, st, zero(M3), 0.0, (p = p, kin = k(dt), c = c))
+    upd(dm, st, p, dt) = S.update_damage(dm, st, zero(M3), 0.0, (p = p, kin = k(dt), c = c, c0 = c))
     R_s = dm.rs_factor * k(1.0).dx
     c_g = dm.cg_factor * c
     @test upd(dm, st, 1e9, 1e-7) == st                                  # compression
@@ -686,10 +686,10 @@ end
     # compressive suppression: p > 0 enters as p / (1 - D_act)
     s_comp = 1.5e-4 * dm.E * M3(1, 0, 0, 0, -0.5, 0, 0, 0, -0.5)
     p_comp = 0.4e-4 * dm.E
-    @test S.update_damage(dm, st, s_comp, 0.0, (p = p_comp, kin = k(1e-7), c = c)).D > 0
-    @test S.update_damage(dm, st_h, s_comp, 0.0, (p = p_comp, kin = k(1e-7), c = c)) == st_h
+    @test S.update_damage(dm, st, s_comp, 0.0, (p = p_comp, kin = k(1e-7), c = c, c0 = c)).D > 0
+    @test S.update_damage(dm, st_h, s_comp, 0.0, (p = p_comp, kin = k(1e-7), c = c, c0 = c)) == st_h
     st_full = S.GradyKipp94State(0.5, 1.0, 1e-4, -Inf)
-    st_full_upd = S.update_damage(dm, st_full, s_comp, 0.0, (p = p_comp, kin = k(1e-7), c = c))
+    st_full_upd = S.update_damage(dm, st_full, s_comp, 0.0, (p = p_comp, kin = k(1e-7), c = c, c0 = c))
     @test isfinite(st_full_upd.D) && st_full_upd.D == 0.5
 
     # explicit + implicit flaws against Eq. (34) written out with α_i of Eq. (20)
@@ -713,7 +713,7 @@ end
     dm32 = GradyKipp94Damage{Float32}(E = 53.1e9, m = 8.5, k = 3.0e39, ε_max = 5e-4)
     k32  = S.Kinematics(SMatrix{3,3,Float32,9}(I3), zero(SMatrix{3,3,Float32,9}), 1f-6, 1f-3, 1f-12, 1f-3)
     D32  = S.update_damage(dm32, S.GradyKipp94State(0f0, 1f-4, -Inf32), zero(SMatrix{3,3,Float32,9}), 0f0,
-                           (p = Float32(-ε_t * dm.E), kin = k32, c = Float32(c))).D
+                           (p = Float32(-ε_t * dm.E), kin = k32, c = Float32(c), c0 = Float32(c))).D
     @test D32 isa Float32 && isfinite(D32)
     @test cbrt(D32) ≈ 1e-12 * rate_k rtol = 1e-4
 
@@ -731,6 +731,51 @@ end
     @test Basalt(Float64; damage = (GradyKipp94Damage, ShearDamage)).damage.tensile isa GradyKipp94Damage{Float64}
     @test Iron(Float64; damage = GradyKipp94Damage).damage isa GradyKipp94Damage{Float64}
     @test Aluminum(Float64; damage = GradyKipp94Damage).damage isa GradyKipp94Damage{Float64}
+end
+
+@testset "Delayed damage: same in all Grady-Kipp models" begin
+    c, dx = 5000.0, 1e-3
+    k(dt) = S.Kinematics(I3, zero(M3), 1e-6, 1e-3, dt, dx)
+    # cracks fully grown (D = 1), stress not yet: only the delay acts
+    models = ((GradyKipp94Damage, D_act -> S.GradyKipp94State(1.0, D_act, 1e-4, -Inf)),
+              (GradyKipp95Damage, D_act -> S.GradyKipp95State(1.0, D_act, Int32(1), Int32(1))),
+              (YanGradyKippDamage, D_act -> S.YanGradyKippState(1.0, D_act, 1e-4, 1.0, 10.0)))
+    for (Model, state) in models
+        flaws = Model === GradyKipp95Damage ? (flaws = Float32[1e-4],) : (;)
+        make(; kw...) = Model{Float64}(; E = 53.1e9, m = 8.5, k = 3.0e39, flaws..., kw...)
+        acting(dm, D_act, dt; c_loc = c) =
+            S.update_damage(dm, state(D_act), zero(M3), 0.0, (p = 0.0, kin = k(dt), c = c_loc, c0 = c)).D_act
+
+        tau = 1e-5                                                   # >> dx / c: lower bound inactive
+        dm  = make(tau_c = tau)
+        @test acting(make(), 0.2, 1e-9) == 1                         # default: immediate
+        @test acting(dm, 0.2, 0.0) == 0.2                            # dt = 0 (stress export): unchanged
+        @test (acting(dm, 0.2, 1e-6tau) - 0.2) / 1e-6tau ≈ (1 - exp(-10 * 0.8)) / tau rtol = 1e-4
+        @test foldl((D_act, _) -> acting(dm, D_act, tau / 50), 1:50; init = 0.0) ≈ acting(dm, 0.0, tau)
+        @test acting(dm, 0.0, 1.0) == 1                              # cracks always reach the stress
+
+        # lower bound min_cells dx / c0, with the wave speed of the intact material
+        @test dm.min_cells == 2.5 && make().min_cells == 0
+        @test acting(make(tau_c = 1e-12), 0.0, 1e-7) == acting(make(tau_c = 2.5dx / c), 0.0, 1e-7)
+        @test 0.2 < acting(make(min_cells = 2.5), 0.2, 1e-7) < 1
+        @test acting(make(min_cells = 2.5), 0.2, 1e-7; c_loc = 0.6c) == acting(make(min_cells = 2.5), 0.2, 1e-7)
+
+        # the sampling keeps the parameters of the delay
+        dm_b, _ = S.init_states(make(tau_c = tau, a = 5.0, min_cells = 1.5),
+                                Xoshiro(1), 100, 1e-4)
+        @test (dm_b.tau_c, dm_b.a, dm_b.min_cells) == (tau, 5.0, 1.5)
+
+        @test_throws ArgumentError make(tau_c = -1.0)
+        @test_throws ArgumentError make(min_cells = -1.0)
+        @test_throws ArgumentError make(a = 0.0)
+    end
+
+    # Float32 (GPU)
+    dm32 = YanGradyKippDamage{Float32}(E = 53.1e9, m = 8.5, k = 3.0e39, tau_c = 1e-6)
+    k32  = S.Kinematics(SMatrix{3,3,Float32,9}(I3), zero(SMatrix{3,3,Float32,9}), 1f-6, 1f-3, 1f-7, 1f-3)
+    st32 = @inferred S.update_damage(dm32, S.YanGradyKippState(0.5f0, 0.1f0, 1f-4, 1f0, 10f0), zero(SMatrix{3,3,Float32,9}), 0f0,
+                                     (p = -1f7, kin = k32, c = 5f3, c0 = 5f3))
+    @test st32 isa S.YanGradyKippState{Float32} && 0.1f0 < st32.D_act < st32.D
 end
 
 @testset "Bulk viscosity" begin

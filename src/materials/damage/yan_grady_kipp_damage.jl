@@ -16,9 +16,10 @@
 #   n_act  = min((ε / ε_min,p)^m_p, n_f,p),  m_p = ln n_f,p / ln(ε_max,p / ε_min,p)
 #   dD^⅓/dt = n_act c_g / R_s,   D <= n_act / n_f   (cap as in Benz & Asphaug)
 #
-# lag > 0: the stress is degraded with an acting damage D_act that relaxes towards D
-# with τ = lag dx / c (same as GradyKipp94Damage). Yan et al. degrade the
-# stress one step late (Sec. 4.1.5); lag ≈ 0.5 corresponds to that at CFL ≈ 0.4.
+# Optional delayed damage (not part of Yan et al.): the stress is degraded with an acting
+# damage D_act that follows D with a bounded rate, same as in GradyKipp95Damage
+# (`delayed_damage` in tensile_damage_helpers.jl). Yan et al. only degrade the stress one
+# step late (Sec. 4.1.5), i.e. by ≈ CFL dx / c.
 struct YanGradyKippDamage{T} <: AbstractDamage
     E::T
     m::Float64
@@ -28,18 +29,34 @@ struct YanGradyKippDamage{T} <: AbstractDamage
     rs_factor::T
     D_frac::T
     J_max::T
-    lag::T
+    tau_c::T                # delayed damage: 1 / (maximum rate of D_act) in s
+    a::T                    # delayed damage: sharpness of the rate limit
+    min_cells::T            # lower bound of the delay, τ >= min_cells * dx / c0
 end
 
+"""
+    YanGradyKippDamage{T}(; E, m, k, n_tot = 1e9, cg_factor = 0.4, rs_factor = 0.31,
+                          D_frac = 0.99, J_max = 10, tau_c = 0, a = 10,
+                          min_cells = tau_c > 0 ? 1 / cg_factor : 0)
+
+Grady-Kipp damage with the flaw statistics of Yan et al. (2026): every particle only stores
+its weakest flaw, a local Weibull exponent and its number of flaws. `n_tot` is the number of
+flaws of the body, it should exceed 10^m and 100 times the number of particles.
+
+`D_frac`, `J_max` and the delayed damage (`tau_c`, `a`, `min_cells`) have the same meaning
+as in [`GradyKipp95Damage`](@ref).
+"""
 function YanGradyKippDamage{T}(; E, m, k, n_tot = 1e9, cg_factor = 0.4, rs_factor = 0.31,
-                               D_frac = 0.99, J_max = 10.0, lag = 0.0) where {T}
+                               D_frac = 0.99, J_max = 10.0, tau_c = 0.0, a = 10.0,
+                               min_cells = tau_c > 0 ? 1 / cg_factor : 0.0) where {T}
+    check_delay("YanGradyKippDamage", tau_c, a, min_cells)
     return YanGradyKippDamage{T}(T(E), Float64(m), Float64(k), Float64(n_tot), T(cg_factor),
-                                 T(rs_factor), T(D_frac), T(J_max), T(lag))
+                                 T(rs_factor), T(D_frac), T(J_max), T(tau_c), T(a), T(min_cells))
 end
 
 struct YanGradyKippState{T}
     D::T          # damage
-    D_act::T      # damage that degrades the stress (= D for lag = 0)
+    D_act::T      # damage that degrades the stress (= D without delay)
     ε_min::T      # weakest flaw of the particle
     m_p::T        # local Weibull exponent
     n_f::T        # number of flaws (0: flawless)
@@ -102,12 +119,7 @@ end
         D13   = max(D13, min(D13 + ΔD13, cbrt(n_act / st.n_f)))
         D     = D13^3
     end
-    # acting damage: relaxes towards D with τ = lag dx / c
-    D_act = if iszero(dm.lag) || st.D_act >= D
-        D
-    else
-        τ = dm.lag * kin.dx / max(T(c), eps(T))
-        st.D_act + (D - st.D_act) * (one(T) - exp(-kin.dt / τ))
-    end
+
+    D_act = delayed_damage(dm, st.D_act, D, kin, ctx.c0)  # also follows when no flaw grows
     return YanGradyKippState(D, D_act, st.ε_min, st.m_p, st.n_f)
 end

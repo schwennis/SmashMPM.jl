@@ -25,27 +25,9 @@
 #   D^⅓    <= (n_act / n_f)^⅓                       a particle is only completely
 #                                                   destroyed once all its flaws are active
 #
-# Delayed damage (regularization with the bounded damage rate of Allix & Deü 1997):
-#   The crack density D grows as above, but the stress is degraded with an "acting"
-#   damage D_act that follows D with a bounded rate:
-#       dD_act/dt = (1 - exp(-a (D - D_act))) / τ  <=  1/τ
-#       τ = max(tau_c, min_cells Δx / c0)            c0: wave speed of the intact material
-#   tau_c is a physical time. With the wave speed it introduces the length c tau_c,
-#   which does not change with the grid. The grid has to resolve it, therefore the lower
-#   bound: with min_cells = c0 / c_g (default) a crack needs at least the time Δx / c_g to
-#   cross a cell. If the bound is active (coarse grids, large bodies) τ ∝ Δx again, i.e.
-#   the delay is purely numerical.
-#   Difference to Allix & Deü: there the damage rate is driven by the momentary load, here
-#   by the stored, irreversible crack density D. D_act therefore keeps growing towards D
-#   after unloading: cracks that have grown always reach the stress, only later. In this
-#   respect the model is a viscous regularization with a second damage variable.
-#   Why: with all n_f flaws active D grows from 0 to 1 within ≈ 0.3 Δx / c. If the stress
-#   follows immediately, a particle sheds its load onto its neighbour before elastic waves
-#   can redistribute it, the neighbour fails next, and the damage runs as finger-like
-#   cracks along the diverging shock. A smaller time step does not help.
-#   D_act acts on everything that concerns the stress: the deviator (degradation), the
-#   tensile pressure, `is_fractured`, and yield surfaces that contain D (Collins, Lundborg)
-#   through `strength_damage`. `damage_variable` (export) is D.
+# Delayed damage: the stress is degraded with an acting damage D_act that follows D with a
+#   bounded rate (`delayed_damage` in tensile_damage_helpers.jl, shared by all Grady-Kipp
+#   models). Without it D grows from 0 to 1 within ≈ 0.3 Δx / c once all n_f flaws are active.
 #
 # Storage: the number of flaws differs from particle to particle. They are kept in
 # ONE flat array of the damage model (CSR layout); the particle state only holds
@@ -100,9 +82,7 @@ created here has none yet.
 function GradyKipp95Damage{T}(; E, m, k, cg_factor = 0.4, rs_factor = 1.5, D_frac = 0.99, J_max = 10.0,
                             tau_c = 0.0, a = 10.0, min_cells = tau_c > 0 ? 1 / cg_factor : 0.0,
                             flaws::AbstractVector{Float32} = Float32[]) where {T}
-    tau_c >= 0     || throw(ArgumentError("GradyKipp95Damage: tau_c must be ≥ 0, got $tau_c"))
-    min_cells >= 0 || throw(ArgumentError("GradyKipp95Damage: min_cells must be ≥ 0, got $min_cells"))
-    0 < a <= 50    || throw(ArgumentError("GradyKipp95Damage: a must be in (0, 50], got $a"))   # exp(a) in Float32
+    check_delay("GradyKipp95Damage", tau_c, a, min_cells)
     return GradyKipp95Damage(T(E), Float64(m), Float64(k), T(cg_factor), T(rs_factor), T(D_frac), T(J_max),
                            T(tau_c), T(a), T(min_cells), flaws)
 end
@@ -209,20 +189,6 @@ damage_variable(st::GradyKipp95State) = st.D
     return is_fractured(dm, st) ? zero(p) : (one(st.D_act) - st.D_act) * p
 end
 @inline fractured_max_J(dm::GradyKipp95Damage) = dm.J_max
-
-
-# Acting damage after one step. For constant D the rate law has an exact solution: with
-# Δ = D - D_act, expm1(a Δ) decays like exp(-a t / τ). Thus D_act never overshoots D and
-# the result does not depend on how the time is divided into steps.
-@inline function delayed_damage(dm::GradyKipp95Damage, D_act::T, D::T, kin, c0) where {T}
-    no_delay = iszero(dm.tau_c) && iszero(dm.min_cells)
-    (no_delay || D_act >= D) && return D
-    iszero(kin.dt) && return D_act                        # stress export
-    a = T(dm.a)
-    τ = max(T(dm.tau_c), T(dm.min_cells) * T(kin.dx) / max(T(c0), eps(T)))
-    Δ = log1p(expm1(a * (D - D_act)) * exp(-a * T(kin.dt) / τ)) / a
-    return max(D_act, D - Δ)
-end
 
 
 # s is the UNDEGRADED deviator of t_{n+1}, ctx.p the undegraded pressure: ε = σ_max / E

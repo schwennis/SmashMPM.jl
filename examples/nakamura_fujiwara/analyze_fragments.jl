@@ -144,8 +144,9 @@ function main()
     masses = fragment_masses(target, args.D_full, args.link_factor * 1.5 * dx, args.min_particles) ./ M_T
 
     @printf("%s, t = %.2f µs\n", basename(file), 1e6 * t)
-    # BA95 runs from before the delayed damage have no tau_c
-    delay = params["damage"] == "BA95" && haskey(params, "tau_c") ? "tau_c" : "lag"
+    # Runs from before the delayed damage have a lag. BA94 and YAN used it even if tau_c is listed
+    old_delay = haskey(params, "lag") && !(params["damage"] == "BA95" && haskey(params, "tau_c"))
+    delay = old_delay ? "lag" : "tau_c"
     @printf("damage %s, k = %s, m = %s, %s = %s, dx = %s, %s, heating %s\n",
             params["damage"], params["weibull_k"], params["weibull_m"], delay, params[delay],
             (params[k] for k in ("dx", "transfer", "heating"))...)

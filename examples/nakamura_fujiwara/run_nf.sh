@@ -37,6 +37,8 @@ rm -f "$RUN_DIR/DONE"
 [[ -f "$SCRIPT" ]]   || { echo "Simulation script not found: $SCRIPT" >&2; exit 1; }
 [[ -f "$ANALYSIS" ]] || { echo "Analysis script not found: $ANALYSIS" >&2; exit 1; }
 
+[[ -z "${LAG:-}${LAG_TAU:-}" ]] || { echo "LAG and LAG_TAU no longer exist, use TAU_C, DELAY_A and MIN_CELLS" >&2; exit 1; }
+
 # Builds the argument list: only variables that are set (and not empty) are passed on
 ARGS=()
 add_arg() {               # add_arg <variable name> <argument name>
@@ -55,8 +57,6 @@ add_arg DAMAGE           damage
 add_arg WEIBULL_K        weibull_k
 add_arg WEIBULL_M        weibull_m
 add_arg PHI              phi
-add_arg LAG              lag
-add_arg LAG_TAU          lag_tau
 add_arg STRETCH          stretch
 add_arg TAU_C            tau_c
 add_arg DELAY_A          delay_a
