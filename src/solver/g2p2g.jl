@@ -1,10 +1,7 @@
 # ---------------------------------------------------------------------------- #
 #                                     G2P2G                                    #
 # ---------------------------------------------------------------------------- #
-# ONE kernel for every grid type. The kernel only talks to the grid through the
-# small "grid access" interface (src/grids/grid_access.jl). Julia compiles it
-# separately for every access type, so the dense / sparse decisions are made at
-# compile time; nothing is dispatched at run time.
+# ONE kernel for every grid type (grid access interface, src/grids/grid_access.jl):
 #
 #   DenseGrid:  nodes outside the array are clipped, no position check, no miss counter
 #   SparseGrid: positions outside the key range / NaN and writes into inactive
@@ -27,7 +24,6 @@
     heating = transfer_heating(transfer)
     dx = 1 / inv_dx
 
-    # Extract particle properties
     pos_old = particles.pos[p_idx]
     mass = particles.mass[p_idx]
     V0 = particles.V0[p_idx]
@@ -94,14 +90,12 @@
         end
     end
 
-    # Update particle velocity and position
     pos_new = pos_old + vel * dt
     particles.pos.x[p_idx] = pos_new[1]
     particles.pos.y[p_idx] = pos_new[2]
     particles.pos.z[p_idx] = pos_new[3]
     grid_pos_new = grid_position(pos_new, inv_dx, origin)
 
-    # Finalize affine velocity update
     C = B * M_inv(spline, inv_dx)
 
     # Higher modes: normalize with the old stencil, regularize the G modes with the
@@ -109,7 +103,6 @@
     high_new = higher_stencil(transfer, spline, grid_pos_new)
     c_high, e_high, e_damp = finalize_higher(transfer, b_high, high_old, high_new)
 
-    # Update particle state
     F_old = particles.F[p_idx]
     mat_state = particles.mat_state[p_idx]
 
@@ -209,7 +202,8 @@ end
 G2P from `grid.state_read`, particle update, P2G into `grid.state_write`.
 Works for every grid type that implements the grid access interface and for
 every transfer scheme (`model.transfer`: APIC or PolyPIC). On a MultiFieldGrid
-every particle set reads from and scatters into the field of its body.
+every particle set reads from and scatters into the field of its body (FractureContact:
+the field of its body chosen per particle and node).
 """
 function g2p2g!(model::MPMModel{T}, dt::T) where {T}
     grid     = model.grid

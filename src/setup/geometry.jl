@@ -15,13 +15,6 @@
 # lattice (no staircase surface), and a sphere is exactly symmetric about its
 # center, whatever the grid.
 #
-# Shapes combine with the set operations of Base (constructive solid geometry):
-#   a ∪ b  (union)       material where a OR b is
-#   a ∩ b  (intersect)   material where a AND b are
-#   setdiff(a, b)        material of a without b (holes, shells, cut-outs)
-# A combination uses the lattice frame of its first shape, so a plate with a
-# hole keeps the lattice of the plate.
-#
 # Triangle meshes from STL / OBJ files are shapes as well (src/setup/mesh.jl).
 # ---------------------------------------------------------------------------- #
 abstract type AbstractShape end

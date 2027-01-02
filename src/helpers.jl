@@ -73,5 +73,4 @@ coordinate_type(args...) = float(promote_type(map(_number_type, args)...))
 # ---------------------------------------------------------------------------- #
 #                                Not Implemented                               #
 # ---------------------------------------------------------------------------- #
-# "not implemented" fallback for unimplemented functions
 _not_implemented(f::Symbol, x) = error("$(f) is not implemented for $(typeof(x))")

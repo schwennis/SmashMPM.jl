@@ -37,8 +37,6 @@ rm -f "$RUN_DIR/DONE"
 [[ -f "$SCRIPT" ]]   || { echo "Simulation script not found: $SCRIPT" >&2; exit 1; }
 [[ -f "$ANALYSIS" ]] || { echo "Analysis script not found: $ANALYSIS" >&2; exit 1; }
 
-[[ -z "${LAG:-}${LAG_TAU:-}" ]] || { echo "LAG and LAG_TAU no longer exist, use TAU_C, DELAY_A and MIN_CELLS" >&2; exit 1; }
-
 # Builds the argument list: only variables that are set (and not empty) are passed on
 ARGS=()
 add_arg() {               # add_arg <variable name> <argument name>
@@ -79,6 +77,7 @@ add_arg MU_BODY          mu_body
 add_arg MU_CRACK         mu_crack
 add_arg MU_DUST          mu_dust
 add_arg SEED             seed
+add_arg SORT_INTERVAL    sort_interval
 add_arg OUTPUT_DIR       output_dir
 
 [[ "${HEATING:-false}" == "true" ]] && ARGS+=(--heating)     # flag without value

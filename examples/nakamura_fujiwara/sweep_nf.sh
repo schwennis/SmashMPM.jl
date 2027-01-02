@@ -83,6 +83,7 @@ PARAMS=(
     MU_CRACK:mu_crack:mucrack
     MU_DUST:mu_dust:mudust
     SEED:seed:seed
+    SORT_INTERVAL:sort_interval:sort
     T_AFTER:t_after:t
     DT_EXPORT:dt_export:dtexp
     BACKEND:backend:
@@ -178,7 +179,6 @@ fi
 if [[ "${DAMAGE:-BA95}" != *YAN* ]] && is_swept N_TOT; then
     die "N_TOT only acts with DAMAGE=YAN"
 fi
-[[ -z "${LAG:-}${LAG_TAU:-}" ]] || die "LAG and LAG_TAU no longer exist, use TAU_C, DELAY_A and MIN_CELLS"
 
 # m + 8.5 -> m8.5, split + false -> split-false, "" + BA95 -> BA95
 tag() {

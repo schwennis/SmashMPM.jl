@@ -24,6 +24,7 @@ function read_args()
         "--t_after";          arg_type = Float64; default = 50e-6;     help = "simulated time after impact (s)"
         "--dt_export";        arg_type = Float64; default = 25e-6;      help = "export interval (s)"
         "--seed";             arg_type = Int;     default = 0;         help = "seed of the flaw distribution"
+        "--sort_interval";    arg_type = Int;     default = 100;       range_tester = >=(0); help = "sort the particles in memory every n steps, 0: never"
         "--transfer";         arg_type = String;  default = "PolyPIC"; range_tester = in(("APIC", "PolyPIC")); help = "APIC or PolyPIC"
         "--heating";          action = :store_true;                    help = "book transfer and contact losses as heat"
 
@@ -142,6 +143,7 @@ setup = SimulationSetup(
     contact    = contact,
     seed       = args.seed,
     backend    = BACKEND,
+    sort_interval = args.sort_interval,     # only speed, not physics
 )
 
 model = build_mpm_model((target, projectile), setup)

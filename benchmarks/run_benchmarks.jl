@@ -1,5 +1,3 @@
-# File: benchmarks/run_benchmarks.jl
-#
 # Usage:
 #   julia --threads=auto --color=yes benchmarks/run_benchmarks.jl [options]
 #

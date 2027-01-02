@@ -1,11 +1,6 @@
 # ---------------------------------------------------------------------------- #
 #                                     Clamp                                    #
 # ---------------------------------------------------------------------------- #
-# Clamped region: every grid node inside a shape gets a prescribed velocity.
-#
-#   Clamp(shape)                    fixed support (clamped edge of a plate)
-#   Clamp(shape; velocity = v)      grip of a tensile test, moves with v
-#
 # The momentum is overwritten after the kick, p_I = m_I v, so the next G2P reads
 # exactly v there: a particle whose whole stencil lies in the clamp moves as a
 # rigid body and keeps its F. Nothing is added to the particle kernels, and on a

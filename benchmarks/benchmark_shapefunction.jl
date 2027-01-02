@@ -1,5 +1,3 @@
-# File: benchmarks/benchmark_shapefunction.jl
-
 """
     add_shapefunction_benchmarks!(suite, T=Float64)
 

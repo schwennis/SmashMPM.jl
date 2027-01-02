@@ -30,7 +30,7 @@
 #                      -> ctx = ConstitutiveContext(kin, J, J_n, ρ0, ρ, ρ_e, α, e_n, p, K, θ, c_n, c_0, D_n, εp_n)
 #                         (D_n = strength_damage: the ACTING damage of models with a delay)
 #   4. Elastic trial   s_tr, el_tr, G = elastic_trial(elasticity, el_n, kin)
-#   5. Plasticity      s, pl = return_map(plasticity, pl_n, s_tr, G, ctx)
+#   5. Plasticity      s, pl = return_map(plasticity, pl_n, s_tr, G, ctx)   (ctx.p: acting pressure)
 #                      el    = consistent_elastic_state(elasticity, el_tr, s, kin)
 #   5b. Fractured      s = 0, el = init_state if damage degrades the deviator
 #                      (released energy -> heat in step 9a)
@@ -39,7 +39,7 @@
 #                      (g = 1 if the yield surface already contains D)
 #   8. Viscosity       q = viscous_pressure(viscosity, kin, c_n)   (0 in expanded fragments)
 #   9. Energy          heat = [½(τ_n + τ_{n+1}) : D dt - ΔW_el] / ρ0
-#                      e    = e_n + heat - ½(p_n + p_{n+1} + q_n + q_{n+1})(J - J_n) / ρ0   (trapezoidal, implicit in p)
+#                      e    = e_n + heat - ½(p_n + p_{n+1} + q_n + q_{n+1})(det F - J_n) / ρ0   (trapezoidal, implicit in p)
 #  10. EoS correction  p_{n+1} = acting_pressure(plasticity, damage, (p_s + ∂p_s/∂e Δe) / f_p + Δp_{n+1})
 #                      (default: degrade_pressure of the damage model; Collins: tensile cap)
 #                      (fractured: no tension, p_{n+1} >= 0)
@@ -330,7 +330,7 @@ end
     W_np1 = g   * elastic_energy(mat.elasticity, el_st, J)
     heat  = (T(0.5) * dt * dot(τ_n + τ_np1, D) - (W_np1 - W_n)) / ρ0
 
-    # 9b. Volume work, trapezoidal in p:  Δv = 1/ρ_{n+1} - 1/ρ_n = (J - J_n) / ρ0
+    # 9b. Volume work, trapezoidal in p:  Δv = (det F - J_n) / ρ0   (det F: trial F, not limited to J_max)
     #     e = e_n + heat - ½(p_n + p_{n+1} + q_n + q_{n+1}) Δv,   p_{n+1} = p_s(ρ_e, e) / f_p + Δp_{n+1}
     #     q trapezoidal as well: a stress acts in the kick between two velocities, so half of
     #     its work belongs to the strain increment before the kick (this step) and half to the

@@ -31,7 +31,7 @@ const LABELS = Dict(
     "weibull_m" => ("m", 1, ""),       "weibull_k"    => ("k", 1, " m⁻³"),
     "phi"       => ("Φ", 1, ""),
     "tau_c"     => ("τ_c", 1e6, " µs"), "delay_a"     => ("a", 1, ""),
-    "lag_tau"   => ("τ_lag", 1e6, " µs"), "stretch" => ("stretch", 1, ""),
+    "stretch"   => ("stretch", 1, ""),
     "visc_lin"  => ("visc_lin", 1, ""), "visc_quad" => ("visc_quad", 1, ""),
     "cg_factor" => ("c_g/c", 1, ""),   "rs_factor"  => ("R_s/dx", 1, ""),
     "yield"     => ("Y", 1e-9, " GPa"), "fracture_contact" => ("contact", 1, ""),
@@ -251,16 +251,11 @@ function sweep_main()
               for i in eachindex(vars)]
  
     params = first(Base.values(runs)).params
-    fixed = [k for k in ("damage", "weibull_m", "weibull_k", "delay_a", "tau_c", "lag", "lag_tau", "stretch", "dx", "transfer", "seed")
+    fixed = [k for k in ("damage", "weibull_m", "weibull_k", "delay_a", "tau_c", "stretch", "dx", "transfer", "seed")
              if haskey(params, k) && !(k in vars)
              && !(k == "weibull_k" && "damage" in vars)                             # default depends on the model
              && !(k == "weibull_k" && "phi" in vars)                                # k follows from phi and m
-             && !(k == "lag" && parse(Float64, get(params, "lag_tau", "0")) > 0)        # lag follows from lag_tau and dx
-             && !(k == "lag_tau" && parse(Float64, params[k]) == 0)                 # not used
-             && !(k in ("lag", "lag_tau", "stretch") && params["damage"] == "BA95" && !("damage" in vars))  # not used by the model
-             && !(k == "stretch" && params["damage"] == "YAN" && !("damage" in vars))
-             # older runs of BA94 and YAN used lag instead
-             && !(k in ("tau_c", "delay_a") && haskey(params, "lag") && params["damage"] != "BA95" && !("damage" in vars))]
+             && !(k == "stretch" && params["damage"] != "BA94" && !("damage" in vars))]   # only used by BA94
     changed = [k for k in sort!(collect(keys(DEFAULTS))) if haskey(params, k) && !(k in vars) &&
                parse_value(params[k]) != DEFAULTS[k]]
     append!(fixed, changed)

@@ -1,44 +1,6 @@
-# ---------------------------------------------------------------------------- #
-#              Grady-Kipp Damage Model, Benz & Asphaug (1995) variant          #
-# ---------------------------------------------------------------------------- #
-# Explicit Weibull flaws after Benz & Asphaug, Comput. Phys. Commun. 87 (1995) 253
-# (based on Icarus 107 (1994) 98, see GradyKipp94Damage for the original variant).
-#
-# Difference to the 1994 variant: ALL flaws of the body are explicit (several per
-# particle, N_flaw ≈ n_p ln n_p), every active flaw adds one crack (factor n_act)
-# and a particle can only be destroyed completely once all its flaws are active.
-# There are no implicit (sub-particle) flaws.
-#
-# Flaw distribution (once per body, on the host):
-#   The flaws j = 1, 2, 3, ... get the activation strains of the Weibull
-#   distribution n(ε) = k ε^m of the whole body (volume V),
-#       ε_j = (j / (k V))^(1/m),
-#   and are each assigned to a randomly chosen particle, until every particle
-#   has at least one flaw (on average N_flaw ≈ n_p ln n_p flaws in total).
-#   The weakest flaw of the body is (1 / (k V))^(1/m), independent of n_p.
-#
-# Evolution (per particle):
-#   ε       = σ_max / ((1 - D_act) E)               local tensile strain
-#   n_act   = #{ flaws of the particle with ε_j < ε }
-#   dD^⅓/dt = n_act c_g / R_s,   c_g = 0.4 c_l      (c_l: longitudinal wave speed)
-#   R_s     = rs_factor Δx                          growth length, fixed per grid
-#   D^⅓    <= (n_act / n_f)^⅓                       a particle is only completely
-#                                                   destroyed once all its flaws are active
-#
-# Delayed damage: the stress is degraded with an acting damage D_act that follows D with a
-#   bounded rate (`delayed_damage` in tensile_damage_helpers.jl, shared by all Grady-Kipp
-#   models). Without it D grows from 0 to 1 within ≈ 0.3 Δx / c once all n_f flaws are active.
-#
-# Storage: the number of flaws differs from particle to particle. They are kept in
-# ONE flat array of the damage model (CSR layout); the particle state only holds
-# the index of its first flaw and the number of its flaws. The index travels with
-# the particle when the particle arrays are reordered. Since the flaws are assigned
-# in the order of increasing j, the thresholds of every particle are sorted.
-# The thresholds are stored in Float32 (half the memory, the relative error of
-# 6e-8 is irrelevant for a statistical threshold).
-#
-# The Weibull parameters are only needed for the sampling on the host and are
-# kept in Float64, since k easily exceeds floatmax(Float32).
+# Grady-Kipp damage, Benz & Asphaug (1995) variant. Theory: docs/theory/grady_kipp95.md
+
+# Weibull parameters stay Float64 (host only): k easily exceeds floatmax(Float32).
 struct GradyKipp95Damage{T, V<:AbstractVector{Float32}} <: AbstractDamage
     E::T                    # Young's modulus
     m::Float64              # Weibull exponent
@@ -60,24 +22,19 @@ end
 Grady-Kipp damage with explicit Weibull flaws in the variant of Benz & Asphaug (1995):
 all flaws of the body are explicit, several per particle.
 
-`rs_factor` sets the length over which a crack grows, R_s = rs_factor * dx. The
-default 1.5 dx is the support radius of the quadratic B-spline, the MPM counterpart
-of the SPH smoothing length used by miluphcuda (h ≈ 2.8 particle spacings; 1.5 dx
-= 3 spacings at ppc_1d = 2). The former choice, the radius of the particle volume,
-corresponds to rs_factor ≈ 0.31 at ppc_1d = 2.
+- `E`:         Young's modulus
+- `m`, `k`:    Weibull exponent and coefficient (1/m³)
+- `cg_factor`: crack growth speed c_g = cg_factor * c_l
+- `rs_factor`: crack growth length R_s = rs_factor * dx (default: support radius of the
+  quadratic B-spline)
+- `D_frac`:    a particle with D_act ≥ D_frac counts as fractured
+- `J_max`:     upper bound of det F for fractured particles
+- `tau_c`, `min_cells`: delay of the damage that degrades the stress,
+  τ = max(tau_c, min_cells * dx / c0). Both 0 (default): no delay
+- `a`:         sharpness of the rate limit (large: almost constant rate 1/τ)
 
-`tau_c` (s) and `min_cells` delay the damage that degrades the stress: it follows the crack
-density with a rate of at most 1 / τ, τ = max(tau_c, min_cells * dx / c0), with the bounded
-rate of Allix & Deü (1997) and the wave speed c0 of the intact material. `min_cells` alone
-(`tau_c = 0`) is a purely numerical delay, e.g. for bodies of asteroid size. If both are 0
-(default) the stress is degraded immediately. `a` sets how sharp the rate is limited: a large value gives an almost constant rate (complete failure after ≈ τ),
-a small one an exponential relaxation with the time constant τ / a.
-For the basalt target of Nakamura & Fujiwara (1991) tau_c = 1.45e-6, a = 10, k = 6e34 and
-m = 8.5 give a largest fragment of 29 % at dx = 1.2 mm (measured: 31 %). These are fitted
-values and no material constants.
-
-The flaws are distributed when the body is built (`init_states`), the instance
-created here has none yet.
+The instance has no flaws yet, `init_states` distributes them when the body is built.
+Theory and calibrated values: docs/theory/grady_kipp95.md
 """
 function GradyKipp95Damage{T}(; E, m, k, cg_factor = 0.4, rs_factor = 1.5, D_frac = 0.99, J_max = 10.0,
                             tau_c = 0.0, a = 10.0, min_cells = tau_c > 0 ? 1 / cg_factor : 0.0,
@@ -87,7 +44,6 @@ function GradyKipp95Damage{T}(; E, m, k, cg_factor = 0.4, rs_factor = 1.5, D_fra
                            T(tau_c), T(a), T(min_cells), flaws)
 end
 
-# The flaw array has to move to the device (CuArray -> CuDeviceArray in the kernel)
 Adapt.@adapt_structure GradyKipp95Damage
 
 struct GradyKipp95State{T}
@@ -97,10 +53,9 @@ struct GradyKipp95State{T}
     n_flaws::Int32      # number of flaws of the particle (0: flawless, never damaged)
 end
 
-# State without delay (D_act = D), e.g. for tests and hand-made states
+# State without delay (D_act = D)
 GradyKipp95State(D::T, first_flaw::Integer, n_flaws::Integer) where {T<:Real} =
     GradyKipp95State(D, D, Int32(first_flaw), Int32(n_flaws))
-
 
 # Flawless state, used for type inference and if no flaws are distributed
 init_state(::GradyKipp95Damage{T}) where {T} = GradyKipp95State(zero(T), zero(T), one(Int32), zero(Int32))
@@ -133,14 +88,13 @@ Benz & Asphaug (1995): flaw j = 1, 2, ... gets the activation strain
 at least one flaw. CSR result: the flaws of particle i are
 `flaws[first_flaw[i] : first_flaw[i] + n_flaws[i] - 1]`, sorted ascending.
 
-Two passes over the same random numbers (copy of the rng): the first one counts
-the flaws per particle, the second one writes them. Thus no N_flaw sized list of
-owners is needed.
+The same random numbers are drawn twice (count, then write), which avoids a list of
+all flaw owners.
 """
 function distribute_flaws(rng, n_p::Integer, kV::Float64, m::Float64)
     rng_replay = copy(rng)
 
-    # 1. pass: number of flaws per particle, until no particle is left without one
+    # 1. pass: count
     n_flaws = zeros(Int32, n_p)
     n_empty = n_p
     n_total = 0
@@ -152,7 +106,6 @@ function distribute_flaws(rng, n_p::Integer, kV::Float64, m::Float64)
     end
     n_total < typemax(Int32) || error("GradyKipp95Damage: too many flaws ($n_total) for Int32 indices, split the body.")
 
-    # offsets of the particles in the flat array
     first_flaw = Vector{Int32}(undef, n_p)
     offset = one(Int32)
     for i in 1:n_p
@@ -160,7 +113,7 @@ function distribute_flaws(rng, n_p::Integer, kV::Float64, m::Float64)
         offset += n_flaws[i]
     end
 
-    # 2. pass: same draws again, flaw j goes to the next free slot of its particle
+    # 2. pass: write; increasing j keeps the flaws of every particle sorted
     flaws = Vector{Float32}(undef, n_total)
     slot  = copy(first_flaw)
     inv_m = 1 / m
@@ -174,16 +127,14 @@ end
 
 
 damage_variable(st::GradyKipp95State) = st.D
-@inline strength_damage(st::GradyKipp95State) = st.D_act     # the strength follows the delayed response
+@inline strength_damage(st::GradyKipp95State) = st.D_act
 
-# Everything that concerns the stress uses the acting damage D_act
+# Everything that concerns the stress uses D_act, not D
 @inline degradation(::GradyKipp95Damage, st::GradyKipp95State) = one(st.D_act) - st.D_act
 @inline is_fractured(dm::GradyKipp95Damage, st::GradyKipp95State) = st.D_act >= dm.D_frac
 
-# Tension is degraded with (1 - D_act); fractured particles carry no tension at all.
-# Otherwise the residual (1 - D_frac) of the cold Tillotson tension at J = J_max
-# (-9 GPa nylon, -24 GPa basalt) would still pull fragments together. Compression
-# is always transmitted.
+# Fractured particles carry no tension at all: the residual (1 - D_frac) of the cold
+# Tillotson tension at J_max (-24 GPa for basalt) would still pull fragments together.
 @inline function degrade_pressure(dm::GradyKipp95Damage, st::GradyKipp95State, p)
     p < zero(p) || return p
     return is_fractured(dm, st) ? zero(p) : (one(st.D_act) - st.D_act) * p
@@ -191,25 +142,17 @@ end
 @inline fractured_max_J(dm::GradyKipp95Damage) = dm.J_max
 
 
-# s is the UNDEGRADED deviator of t_{n+1}, ctx.p the undegraded pressure: ε = σ_max / E
-# with the stress of the undamaged material (= σ_damaged / ((1 - D) E) of Benz & Asphaug
-# when the whole tensor is degraded, correct also for yield surfaces that contain D).
+# s and ctx.p are the UNDEGRADED stress of t_{n+1}
 @inline function update_damage(dm::GradyKipp95Damage, st::GradyKipp95State{T}, s, Δεp, ctx) where {T}
     n_f = st.n_flaws
     n_f > zero(Int32) || return st                      # flawless particle
     kin, c = ctx.kin, ctx.c
 
-    # local tensile strain from the UNDAMAGED stress (s undegraded, ctx.p undegraded):
-    # ε = σ_max / E. Benz & Asphaug write σ_damaged / ((1 - D) E), which is the same only
-    # if the whole tensor is scaled with (1 - D); with a yield surface that contains D
-    # (Lundborg, Collins: deviator not degraded) that form overestimated ε by 1/(1 - D)
-    # and accelerated the damage itself.
     ε_eff = effective_tensile_strain(s, T(ctx.p), st.D_act, T(dm.E))
 
     D = st.D
 
-    # number of active flaws: the thresholds are sorted, so counting stops at the
-    # first one that is not reached
+    # the thresholds are sorted: stop at the first one that is not reached
     flaws = dm.flaws
     i0    = st.first_flaw
     if @inbounds(ε_eff > flaws[i0])
@@ -218,8 +161,6 @@ end
             n_act += one(Int32)
         end
 
-        # growth of the crack volume over the fixed length R_s (independent of the
-        # current particle volume, like the constant smoothing length in SPH)
         R_s  = dm.rs_factor * kin.dx
         ΔD13 = kin.dt * n_act * dm.cg_factor * c / R_s
 
@@ -231,4 +172,4 @@ end
 
     D_act = delayed_damage(dm, st.D_act, D, kin, ctx.c0)  # also follows when no flaw grows
     return GradyKipp95State(D, D_act, st.first_flaw, st.n_flaws)
-end 
+end

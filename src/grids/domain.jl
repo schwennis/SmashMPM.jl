@@ -1,15 +1,6 @@
 # ---------------------------------------------------------------------------- #
 #                                    Domains                                   #
 # ---------------------------------------------------------------------------- #
-# The domain is the physical region of the simulation:
-#
-#   OpenDomain()          unbounded (open boundaries). Needs a SparseGrid.
-#   BoxDomain(lo, hi)     the box lo ≤ x ≤ hi (in m). Walls (NoSlipBoundary) are
-#                         its faces: every node outside the box is a wall node.
-#                         Without walls particles may leave the box, but the
-#                         grid ends a few nodes behind the faces (DenseGrid) /
-#                         at the faces' ghost nodes (SparseGrid).
-#
 # Node lattice: the nodes always lie at integer multiples of dx (x = k dx, for
 # every grid type and domain), so bodies placed at the same coordinates see the
 # same nodes on every grid, and box faces at multiples of dx are node planes.

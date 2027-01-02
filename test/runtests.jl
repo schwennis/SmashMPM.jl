@@ -2,9 +2,9 @@
 #                              SmashMPM test suite                             #
 # ---------------------------------------------------------------------------- #
 # Run from the repository root:
-#   julia -t auto --project tests/runtests.jl
+#   julia -t auto --project test/runtests.jl
 # Only some of the files (names as in TEST_FILES below):
-#   julia -t auto --project tests/runtests.jl materials simulation
+#   julia -t auto --project test/runtests.jl materials simulation
 #
 # The suite checks two things:
 #   1. physical correctness: conservation laws, energy budgets, analytic
@@ -29,7 +29,7 @@ using KernelAbstractions
 
 include("helpers.jl")
 
-# Optional selection of test files: `julia tests/runtests.jl materials grids`
+# Optional selection of test files: `julia test/runtests.jl materials grids`
 const TEST_FILES = [
     "type_stability",
     "shapefunctions",

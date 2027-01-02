@@ -39,7 +39,6 @@ const SAVE_TIME_INTERVAL = T(0.1)   # Save simulation state every .1 seconds
 # ---------------------------------------------------------------------------- #
 const CUBE_SIZE = T(1.0)
 const CUBE_MATERIAL = NeoHookean(E=T(1e6), ν=T(0.3), ρ=T(1000.0))
-# const CUBE_MATERIAL = NeoHookean(E=T(1e6), ν=T(0.3), ρ=T(1000.0))
 const CUBE_ROT_SPEED = T(2)  # radians per second
 
 # Dense grid box around the cube with room for the corners of the rotating cube

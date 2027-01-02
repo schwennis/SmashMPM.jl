@@ -1,5 +1,3 @@
-# File: benchmarks/benchmark_materials.jl
-
 """
     add_material_benchmarks!(suite, T=Float64)
 

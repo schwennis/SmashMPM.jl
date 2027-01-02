@@ -6,10 +6,6 @@ abstract type AbstractTileMap end
 # and is responsible to map between tile keys and tile indices in the
 # tile pool of a SparseGrid.
 #
-# Tile keys (TileKey = UInt64, see tile_keys.jl) encode signed tile coordinates
-# and are independent of any domain size, so a tile map can be used for
-# unbounded domains (open boundary conditions).
-#
 # It must have the fields
 #   - tile_keys: Vector containing mapping tile index -> key
 #                   Its length is max_tiles

@@ -11,7 +11,7 @@
 #       τ = max(tau_c, min_cells Δx / c0)            c0: wave speed of the intact material
 #   tau_c is a physical time. With the wave speed it introduces the length c tau_c,
 #   which does not change with the grid. The grid has to resolve it, therefore the lower
-#   bound: with min_cells = c0 / c_g (default) a crack needs at least the time Δx / c_g to
+#   bound: with min_cells = c0 / c_g (default if tau_c > 0) a crack needs at least the time Δx / c_g to
 #   cross a cell. If the bound is active (coarse grids, large bodies) τ ∝ Δx again, i.e.
 #   the delay is purely numerical.
 #   Difference to Allix & Deü: there the damage rate is driven by the momentary load, here

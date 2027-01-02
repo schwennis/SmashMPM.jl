@@ -26,17 +26,14 @@ Everything `build_mpm_model` needs besides the bodies.
 | `backend` | `CPU()` | |
 """
 @kwdef struct SimulationSetup{G, BC, EF, SF, B, T, DM, TR, CT}
-    # Grid
     dx::T
     domain::DM = OpenDomain()
     grid_type::Type{G} = SparseGrid
 
-    # Time stepping
     t_max::T
     cfl_number::T = typeof(dx)(0.4)
     dt_max::T = typeof(dx)(0.01)
 
-    # Discretization and physics
     ppc_1d::Int = 2
     boundary_conditions::BC = NullBoundaryCondition()
     external_force::EF = NoExternalForce()
@@ -47,7 +44,6 @@ Everything `build_mpm_model` needs besides the bodies.
     sort_interval::Int = 0
     particle_buffer::Bool = false
 
-    # Backend
     backend::B = CPU()
 end
 
@@ -152,13 +148,11 @@ function build_mpm_model(bodies::Tuple{Vararg{Body}}, setup::SimulationSetup{G, 
     _check_setup(setup)
     spacing = setup.dx / setup.ppc_1d
 
-    # particles of every part, one particle set per part (CPU)
     body_data = map(body -> body_particles(body, spacing, T), bodies)
     part_data = _flatten(body_data)
     set_body  = _flatten(map((d, b) -> map(Returns(b), d), body_data, tuple_indices(body_data)))
     _check_transfer_setup(setup.transfer, setup.shapefunction, part_data)
 
-    # grid nodes of the domain and of the initial particles
     pmin, pmax = bounding_box(reduce(vcat, map(d -> d.pos, part_data)))
     origin, N  = grid_nodes(domain_to(T, setup.domain), setup.dx, pmin, pmax, setup.shapefunction)
     grid_fields = _build_model_grid(setup.contact, setup, origin, N, part_data, set_body, Val(length(bodies)))

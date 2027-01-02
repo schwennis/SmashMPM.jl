@@ -8,7 +8,7 @@
 #   particles/ParticleSet{i}/velocity     (3, N)  G2P of the read grid state
 #   particles/ParticleSet{i}/affine       (9, N)  APIC matrix C (G2P)
 #   particles/ParticleSet{i}/F            (9, N)  deformation gradient
-#   particles/ParticleSet{i}/mass, volume, wave_speed      (N,)
+#   particles/ParticleSet{i}/mass, volume, wave_speed      (N,)    volume: reference volume V0
 #   particles/ParticleSet{i}/id           (N,)    global particle id
 #   particles/ParticleSet{i}/set_index    (N,)    = i (handy after merging blocks)
 #   particles/ParticleSet{i}/stress       (9, N)  Cauchy stress σ (without artificial viscosity)
@@ -25,7 +25,8 @@
 #
 #   MultiFieldGrid (contact): every field f is its own block, the node datasets
 #   are in grid/Field{f}/... (ParaView block "MPM_Grid_Field{f}"); origin and dx
-#   stay in grid/. The particle velocities are the G2P of the field of the set.
+#   stay in grid/. The particle velocities are the G2P of the field(s) the particle
+#   wrote to (FractureContact: chosen per node).
 #
 # Every particle set has its own group; empty sets are skipped. In the XDMF file
 # every set is its own <Grid Name="ParticleSet{i}"> inside one spatial
@@ -384,7 +385,6 @@ function write_output(exporter::HDF5Exporter, model::MPMModel, step::Int, time::
     h5_filename = "$(exporter.filename_prefix)$(padded_idx).h5"
     h5_path     = joinpath(exporter.output_dir, h5_filename)
 
-    # 1. Particles: one block per (non-empty) particle set
     particle_blocks = _ExportBlock[]
     set_info        = Tuple{Int, String}[]          # (set index, material name) per block
     if exporter.export_particles
@@ -399,7 +399,6 @@ function write_output(exporter::HDF5Exporter, model::MPMModel, step::Int, time::
     end
     n_particles = sum(b -> b.n, particle_blocks; init = 0)
 
-    # 2. Grid nodes: no conversion to a dense grid, a SparseGrid exports its active tiles
     grid_blocks = exporter.export_grid ? _grid_blocks(exporter.grid_fields, grid) : _ExportBlock[]
 
     h5open(h5_path, "w") do file

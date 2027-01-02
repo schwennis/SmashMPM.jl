@@ -112,7 +112,7 @@ const NODE_CLIPPED  = 1     # outside of the grid / box: silently skipped
 const NODE_INACTIVE = 2     # inside the grid, but its tile is not active
 
 # ---- position check --------------------------------------------------------- #
-# DenseGrid: no check (as before, out-of-grid nodes are clipped in node_slot)
+# DenseGrid: no check, out-of-grid nodes are clipped in node_slot
 @inline position_ok(::DenseAccess, grid_pos)  = true
 @inline position_ok(::SparseAccess, grid_pos) = grid_pos_representable(grid_pos)
 

@@ -1,5 +1,3 @@
-# File: benchmarks/benchmark_solver.jl
-
 """
     add_solver_benchmarks!(suite, backend; T=Float32, particle_counts=[10_000, 50_000])
 

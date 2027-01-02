@@ -16,10 +16,6 @@ init_state(::PolytropicEOS{T}) where {T} = PolytropicState(zero(T))
 reference_soundspeed(eos::PolytropicEOS) = sqrt(eos.γ * eos.K * eos.ρ0^(eos.γ - one(eltype(eos.ρ0))))
 
 
-
-# ---------------------------------------------------------------------------- #
-#                          Update EoS internal energy                          #
-# ---------------------------------------------------------------------------- #
 @inline correct_eos_energy(::PolytropicEOS, st::PolytropicState, ρ, e_new, dpde, Δe) = st
 
 @inline function update_eos(eos::PolytropicEOS{T}, ::PolytropicState{T}, ρ::T, e::T) where {T}

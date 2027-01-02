@@ -1,15 +1,7 @@
 # ---------------------------------------------------------------------------- #
 #                                Parts and bodies                              #
 # ---------------------------------------------------------------------------- #
-# Part   one material in one shape, with a constant density or a density field
-#        ρ(x). Every part becomes one particle set.
-# Body   one or more parts that start as ONE rigid body (common velocity and
-#        angular velocity about the common center of mass) and form ONE contact
-#        group: with a contact algorithm all parts of a body share one velocity
-#        field (they are welded together), different bodies get their own.
-#        Without contact all bodies share one grid anyway.
-#
-# A multi-material projectile is therefore one body of several parts, e.g. a
+# A multi-material projectile is one body of several parts, e.g. a
 # steel core in an aluminium shell:
 #
 #   core  = Sphere(radius = 1e-3)
@@ -99,7 +91,6 @@ function body_particles(body::Body, spacing, ::Type{T}) where {T}
         (pos = pos, mass = ρ .* V0, vol = fill(V0, length(pos)), material = part.material)
     end
 
-    # rotation about the common center of mass of all parts
     M     = sum(map(p -> sum(p.mass), parts))
     x_com = sum(map(p -> sum(p.mass .* p.pos), parts)) / M
     ω     = SVector{3, T}(body.angular_velocity)

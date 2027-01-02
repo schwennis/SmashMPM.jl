@@ -8,8 +8,8 @@
 #   masks        2 bits per stencil node
 #   setup        K fields per body (contact group), invalid input
 #   kernels      type stable, allocation free for every kind of field mask
-#   simulation   stage 1 conserves and DenseGrid ≡ SparseGrid; a narrow crack
-#                only separates with the crack side field (stage 2b); dust and
+#   simulation   one field per body conserves and DenseGrid ≡ SparseGrid; a narrow crack
+#                only separates with the crack side field; dust and
 #                crack fields carry the right particles; heat closes the budget
 #
 # The field choice compares signs (∇D_p · ∇D_I), which rounding can flip at the
@@ -152,7 +152,7 @@ end
     @test grid_totals(g.fields[1]).M ≈ sum(ps -> sum(ps.particles.mass), model.particle_sets) rtol = 1e-13
     @test grid_totals(g.fields[2]).M == 0 && grid_totals(g.fields[3]).M == 0    # no damage at the start
 
-    # stage 1: one field per group; two groups
+    # one field per group; two groups
     one = colliding_blocks(; grid_type = G, contact = FractureContact(split = false, dust = false))
     @test S.n_fields(one.grid) == 2 && isnothing(one.grid.fracture)     # no field choice, as Bardenhagen
     @test S.n_fields(colliding_blocks(; grid_type = G, contact = FractureContact(split = false)).grid) == 4
@@ -200,7 +200,7 @@ end
 # ---------------------------------------------------------------------------- #
 #                                  Simulation                                  #
 # ---------------------------------------------------------------------------- #
-@testset "Stage 1: conservation, DenseGrid ≡ SparseGrid" begin
+@testset "One field per body: conservation, DenseGrid ≡ SparseGrid" begin
     # min_frac = 0: no threshold, so the different rounding of the atomic adds stays rounding
     c      = FractureContact(μ_body = 0.3, split = false, dust = false, min_frac = 0)
     models = (dense = colliding_blocks(; contact = c),

@@ -1,8 +1,6 @@
-# File: benchmarks/benchmark_speedup.jl
-#
 # Scaling benchmark: times the G2P2G kernel and a full time step for growing
 # particle counts on every backend and prints the speedup of each accelerator
-# relative to the CPU. Replaces the old benchmark_gpu.jl.
+# relative to the CPU.
 
 # ---------------------------------------------------------------------------- #
 #                                   Results                                    #

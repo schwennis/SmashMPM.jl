@@ -34,8 +34,9 @@
 #   the support radius of the quadratic B-spline (1.5 Δx), as in GradyKipp95Damage.
 #
 # Strain (Eq. 39): BA94 use ε = σ_max,damaged / ((1 - D) E). As in GradyKipp95Damage
-# the UNDEGRADED stress is used, ε = σ_max / E, which is identical when the whole
-# tensor is degraded and stays correct for yield surfaces that contain D.
+# the UNDEGRADED s and p are used (`effective_tensile_strain`): (σ_max(s) - p) / E in
+# tension, (σ_max(s) - p / (1 - D_act)) / E in compression. This is identical when deviator
+# and tension are degraded and stays correct for yield surfaces that contain D.
 #
 # Stress degradation (Eq. 14): deviator and tension scaled with (1 - D), compression
 # unchanged. Optional delayed damage: the acting damage D_act follows D with a bounded rate
@@ -101,7 +102,7 @@ struct GradyKipp94State{T}
     logA::T             # ln A_i = ln(8π k_i / ((m+1)(m+2)(m+3))) of the implicit flaws (-Inf: none)
 end
 
-# State without delay (D_act = D), e.g. for tests and hand-made states
+# State without delay (D_act = D)
 GradyKipp94State(D::T, ε_th::Real, logA::Real) where {T<:Real} = GradyKipp94State(D, D, T(ε_th), T(logA))
 
 

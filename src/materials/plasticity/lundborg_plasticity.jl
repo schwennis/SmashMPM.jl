@@ -2,7 +2,7 @@
 #                Modified Lundborg Plasticity (Yan et al. 2026)                #
 # ---------------------------------------------------------------------------- #
 # Strength of YieldPlasticity (see yield_plasticity.jl) and the preset
-# LundborgYanStrength + DilatantFlow + PlasticHeatSoftening.
+# LundborgYanStrength (+ DilatantFlow for qψ > 0, + PlasticHeatSoftening for finite Q_melt).
 
 """
     LundborgYanStrength(; Y0, Ym, μi, μd, degrade_deviator = false)

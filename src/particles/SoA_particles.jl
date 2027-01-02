@@ -16,7 +16,6 @@ has_buffer(ps::SoAParticleSet) = !isnothing(ps.particles_buffer)
 function _allocate_soa(backend, particle_vector::Vector{Particle{T,MS}}) where {T, MS}
     n = length(particle_vector)
 
-    # Fill on CPU
     ids = Vector{UInt32}(undef, n)
     pos_x = Vector{T}(undef, n); pos_y = Vector{T}(undef, n); pos_z = Vector{T}(undef, n)
     mass   = Vector{T}(undef, n)
@@ -36,7 +35,7 @@ function _allocate_soa(backend, particle_vector::Vector{Particle{T,MS}}) where {
         ws[i]       = p.wave_speed
     end
 
-    # transfer to backend; Manual unwrap to prevent type instabilities
+    # component by component: prevents type instabilities
     pos = StructArray{SVector{3,T}}((
         x = _to_backend(backend, pos_x),
         y = _to_backend(backend, pos_y),

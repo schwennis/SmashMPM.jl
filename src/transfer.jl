@@ -1,14 +1,6 @@
 # ---------------------------------------------------------------------------- #
 #                         Particle <-> grid transfer schemes                   #
 # ---------------------------------------------------------------------------- #
-#   APIC()      modes 1, x, y, z                      (affine, 4 modes)
-#   PolyPIC()   modes 1, x, y, z, xy, xz, yz, Gx, Gy, Gz   (2nd order, 10 modes)
-#
-# Both take the keyword `heating = true` to book the kinetic energy that the
-# transfer loses as heat into the internal energy of the particles (see the
-# section "Heat bookkeeping" below). The flag is a type parameter, so all
-# heating code is removed at compile time when it is switched off.
-#
 # Notation (everything per axis, lengths in units of Δx):
 #   t = x_p - x_c ∈ [-½, ½)      offset of the particle from the nearest node
 #   ρ = x_I - x_p                 offset of node I from the particle
@@ -42,7 +34,7 @@ APIC(; heating::Bool=false) = APIC{heating}()
 
 Second-order PolyPIC transfer with 10 modes (1, x, y, z, xy, xz, yz, Gx, Gy, Gz).
 Only implemented for the `QuadraticSpline`. The G modes are regularized with the
-parameter-free minimal rule (energy neutral, see `finalize_higher`).
+parameter-free minimal rule (never creates energy, see `finalize_higher`).
 With `heating = true` the transfer losses are booked as heat.
 """
 struct PolyPIC{H} <: AbstractTransfer end
@@ -215,10 +207,12 @@ end
 #      onto the same node, the node only keeps their mass-weighted mean
 #
 # 1 and 2 are known per particle inside the G2P2G kernel. 3 is only known after
-# all particles have scattered: the P2G accumulates Σ_p ½ m_p w |v_pI|² in the
-# grid field e_mix, `mixing_loss!` subtracts the node kinetic energy (before the
-# kick) and the next G2P hands ΔE_I back to the particles in proportion to their
-# mass share w_pI m_p / m_I. The G2P stencil of a particle is its last P2G stencil,
+# all particles have scattered: the P2G accumulates Σ_p ½ m_p w |v_pI - u_I|² in
+# the grid field e_mix (u_I: velocity of the node in the read state, ΔE_I does not
+# depend on it, but without u_I it cancels in Float32), `mixing_loss!` subtracts the
+# node kinetic energy relative to u_I (before the kick) and the next
+# G2P hands ΔE_I back to the particles in proportion to their mass share
+# w_pI m_p / m_I. The G2P stencil of a particle is its last P2G stencil,
 # so Σ_p w_pI m_p = m_I and the whole ΔE_I is booked (one step later).
 #
 # With heating, kinetic + internal + pending (Σ_I e_mix) energy is therefore

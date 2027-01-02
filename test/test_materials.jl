@@ -1163,7 +1163,7 @@ end
 
     # At the clamp J = J_max the volume work uses det F of the velocity field, not the
     # clamped J: a hot expanded fragment (p > 0) that keeps expanding cools down
-    # (Δv = 0 at the clamp created energy out of nothing).
+    # (Δv = 0 at the clamp would create energy out of nothing).
     _, st1 = material_model(mat, with_energy(stf, 5e7), (I3 + 1e4dt * I3) * cbrt(dm.J_max) * I3, 1e4 * I3, V0, m, dt, dx)
     @test S.bulk_pressure(mat, st1) > 0 && st1.e < 5e7
 
@@ -1171,7 +1171,7 @@ end
     _, st2 = material_model(mat, st0, 1.3 * I3, zero(M3), V0, m, 0.0, dx)
     @test st2.c ≈ sqrt(S.reference_soundspeed(mat.eos)^2 + 4 * 2.31e10 / (3 * mat.ρ / 1.3^3))
 
-    # Hot expanded gas keeps its own c_b if it exceeds c_0 (J > 1 no longer forces c_0)
+    # Hot expanded gas keeps its own c_b if it exceeds c_0
     nod = Basalt(Float64; damage = NoDamage)
     sth = with_energy(initial_material_state(nod), 2e8)
     _, st_h = material_model(nod, sth, cbrt(1.5) * I3, zero(M3), V0, m, 0.0, dx)

@@ -33,8 +33,8 @@ export update_eos
 export PolytropicEOS, PolytropicState
 export MurnaghanEOS, MurnaghanState                                 # Murnaghan EOS
 export TillotsonEOS, TillotsonState                                 # Tillotson EOS
-export HypoElasticity, HyperElasticity     # Hypoelastic strength model
-export HypoElasticState, HyperElasticState    # Hyperelastic strength model
+export HypoElasticity, HyperElasticity     # elasticity models
+export HypoElasticState, HyperElasticState    # and their states
 export BulkViscosity, NoViscosity
 export NoPorosity            # porosity
 export NullPlasticity, YieldPlasticity, PlasticState                # plasticity framework

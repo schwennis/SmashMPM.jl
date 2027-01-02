@@ -14,17 +14,16 @@ function _allocate_aosoa(backend, particle_vector::Vector{Particle{T,MS}}, block
     n_padded = max_blocks * block_size
     n_original = length(particle_vector)
     
-    # ... Vektoren in n_padded Länge erstellen ...
+    # host vectors, padded to full blocks
     ids = Vector{UInt32}(undef, n_padded)
     pos_x = Vector{T}(undef, n_padded); pos_y = Vector{T}(undef, n_padded); pos_z = Vector{T}(undef, n_padded)
-    mass   = zeros(T, n_padded)  # Initialisiere mit 0 für Dummy-Particles
+    mass   = zeros(T, n_padded)  # 0 for dummy particles
     vol    = Vector{T}(undef, n_padded)
     F      = Vector{SMatrix{3,3,T,9}}(undef, n_padded)
     mstate = Vector{MS}(undef, n_padded)    
     ws     = zeros(T, n_padded)  # 0 for dummy particles (does not affect max_wavespeed)
 
     
-    # ... particle_vector[1:n_original] reinkopieren ...
     @inbounds for i in 1:n_original
         p = particle_vector[i]
         ids[i] = p.id
@@ -36,7 +35,7 @@ function _allocate_aosoa(backend, particle_vector::Vector{Particle{T,MS}}, block
         ws[i]     = p.wave_speed
     end
 
-    # ... Rest (n_original+1 bis n_padded) mit 0-Masse (Dummy) auffüllen ...
+    # fill the rest with dummy particles of zero mass
     dummy_mat_state = length(particle_vector) > 0 ? particle_vector[1].mat_state : NoMaterialState()
     @inbounds for i in (n_original+1):n_padded
         ids[i] = UInt32(0)
@@ -48,7 +47,6 @@ function _allocate_aosoa(backend, particle_vector::Vector{Particle{T,MS}}, block
         ws[i]     = zero(T)
     end
 
-    # ... Reshape & KernelAbstractions Transfer aufs Backend (wie du es schon hast) ...
     pos = StructArray{SVector{3,T}}((
         x = reshape(_to_backend(backend, pos_x), block_size, max_blocks),
         y = reshape(_to_backend(backend, pos_y), block_size, max_blocks),
@@ -65,7 +63,6 @@ function _allocate_aosoa(backend, particle_vector::Vector{Particle{T,MS}}, block
         wave_speed      = reshape(_to_backend(backend, ws), block_size, max_blocks)
     ))
 
-    # Rückgabe des Arrays
 end
 
 

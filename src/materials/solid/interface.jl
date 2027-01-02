@@ -17,8 +17,9 @@
 #   5. Every function has a fallback for the null component, so an unused slot
 #      costs nothing (constant folded).
 #
-# EoS, porosity, elasticity and viscosity only need the kinematics (and the
-# porosity the old pressure); they are called before the context exists.
+# EoS, porosity, elasticity and viscosity do not get the context: the EoS only needs
+# (ρ, e), the others the kinematics (porosity also the old pressure, viscosity the wave
+# speed).
 # ---------------------------------------------------------------------------- #
 
 abstract type AbstractEquationOfState end
@@ -228,7 +229,7 @@ Plastic corrector on the UNdegraded trial deviator `s_tr`.
 `true` (default): the damage model scales the deviator by `degradation` (Benz &
 Asphaug). `false`: the yield surface contains the damage itself (Collins et al.),
 the deviator is limited by the yield surface only and NOT degraded a second time.
-The tensile pressure is degraded by `degrade_pressure` in both cases.
+The tensile pressure is degraded by `acting_pressure` in both cases.
 """
 @inline damage_degrades_deviator(::AbstractPlasticity) = true
 
@@ -251,7 +252,7 @@ damage model. A plasticity model whose yield surface contains its own tensile ca
 
 - `s`:   UNDEGRADED deviator of t_{n+1} (after the return map, before `degradation`);
          together with the undegraded `ctx.p` it is the stress of the undamaged
-         material, so tensile models get the strain as σ_max / E
+         material, from which tensile models get the strain (`effective_tensile_strain`)
 - `Δεp`: equivalent plastic strain increment of this step
 Tensile models use s and `ctx.p`, strain based models Δεp.
 """
@@ -274,7 +275,8 @@ Effect of damage on the pressure, e.g. no tension in fragments. Default: p.
 """
     is_fractured(dm, dm_state) -> Bool
 
-Completely destroyed particle (no shear and tensile strength left): isotropic F,
+Completely destroyed particle: no tensile strength (except a tensile cap of the plasticity
+model) and no shear strength (except the friction of a yield surface that contains D), isotropic F,
 no artificial viscosity in expansion, dust field of FractureContact. Default: false.
 """
 @inline is_fractured(::AbstractDamage, dm_state) = false

@@ -15,8 +15,6 @@
 #
 # Insertion and looking up are done in separate kernel launches.
 #
-# The keys encode signed tile coordinates and do NOT depend on a domain size,
-# so the hash map works for open boundaries (unbounded domains).
 # Empty slots hold EMPTY_KEY (typemax(UInt64), never a valid key).
 # ---------------------------------------------------------------------------- #
 struct TileHashMap{K, V, O} <: AbstractTileMap

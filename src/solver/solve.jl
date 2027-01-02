@@ -83,15 +83,13 @@ function step!(model::MPMModel, Δ = zero(typeof(model.t)), timer::AbstractStepT
     dt = model.dt_previous
     t_stop = next_stop(model.t, Δ, model.t_max)
 
-    # G2P2G step, reads from state read and writes to state_write
     g2p2g!(model, dt)
     lap!(timer, :g2p2g)
 
-    # Heat bookkeeping: P2G mixing loss per node, before forces enter the momentum
+    # before forces enter the momentum
     mixing_loss!(model.transfer, model.grid)
     lap!(timer, :mixing_loss)
 
-    # Apply external forces to the grid
     apply_external_forces!(model.external_force, model.grid, dt)
     lap!(timer, :external_forces)
 
@@ -119,7 +117,7 @@ function step!(model::MPMModel, Δ = zero(typeof(model.t)), timer::AbstractStepT
     apply_contact!(model.contact, model.grid, model.transfer, AfterKick(dt_kick))
     lap!(timer, :contact)
 
-    # Apply boundary conditions to the new grid (model.t is already its time)
+    # model.t is already the time of the new grid
     apply_boundary_condition!(model.boundary_conditions, model.grid, model.t)
     lap!(timer, :boundary_conditions)
 
@@ -128,7 +126,6 @@ function step!(model::MPMModel, Δ = zero(typeof(model.t)), timer::AbstractStepT
     sort_if_due!(model)
     lap!(timer, :particle_sort)
 
-    # Reset grid for next step, swaps read <-> write and rebuilds tile maps
     grid_reset!(model.grid, model.particle_sets, model.shapefunction)
     lap!(timer, :grid_reset)
 

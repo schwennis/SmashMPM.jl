@@ -1,4 +1,3 @@
-# File: benchmarks/bench_utils.jl
 using BenchmarkTools
 using KernelAbstractions
 using StaticArrays

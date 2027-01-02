@@ -109,7 +109,7 @@ contacts), the artificial viscosity and the boundary conditions.
 `kinetic` is the energy of the kicked read state, half a step off the particle
 energies. While kinetic energy is converted fast (e.g. a stiff impact), `total`
 therefore fluctuates by O(dt): stressed cubes overshoot by 3 % at CFL 0.4 and
-0.5 % at CFL 0.1 (diagnostics/heating_energy_timestep.jl). Compare totals at
+0.5 % at CFL 0.1. Compare totals at
 the same CFL number, or after the conversion.
 On a MultiFieldGrid the sums run over all fields.
 Diagnostic only (one reduction per field), not meant for every time step.

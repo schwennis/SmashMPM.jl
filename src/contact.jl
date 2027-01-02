@@ -1,10 +1,6 @@
 # ---------------------------------------------------------------------------- #
 #                                    Contact                                   #
 # ---------------------------------------------------------------------------- #
-# Without a contact algorithm (NoContact, default) all particle sets share one
-# grid: at shared nodes the bodies get one common velocity, i.e. they stick
-# together (no slip, no separation) as soon as their stencils overlap.
-#
 # A contact algorithm works on a MultiFieldGrid (src/grids/multi_field_grid.jl,
 # one velocity field per body) and couples the fields node by node, twice per
 # step (Bardenhagen et al. 2000):
@@ -28,9 +24,8 @@
 #               reaction to the kick. The heat is bounded by the kinetic energy the
 #               correction removes at the node.
 #
-# With a single correction after the kick, the removed edge velocities were booked
-# as heat every step while the compression energy stayed in the material: the
-# energy budget grew by tens of percent per µs in a stiff impact.
+# A single correction after the kick would book the removed edge velocities as heat
+# every step although the compression energy stays in the material.
 #
 # Interface of a contact algorithm C <: AbstractContact:
 #   needs_fields(C) -> Bool          true: build_mpm_model builds a MultiFieldGrid
@@ -169,7 +164,7 @@ struct ParticleMassGradient <: AbstractNormals end
 # B-spline gradient of the nodal mass field at node (i, j, k), outwards (minus).
 # `mass(a, b, c)` returns the nodal mass of node (a, b, c) (0 outside / inactive).
 # Quadratic B-spline at the node offsets o = J - I ∈ {-1, 0, 1}:
-#   N  = (⅛, ¾, ⅛),   dN/dx = -o/(2Δx)  (N'(ξ) at ξ = -o)
+#   N  = (⅛, ¾, ⅛),   dN/dx = o/(2Δx)  (N'(ξ) at ξ = -o)
 @inline function _spline_gradient(mass::F, i, j, k, inv_dx::T) where {F, T}
     w(o) = o == 0 ? T(0.75) : T(0.125)
     gx = gy = gz = zero(T)
@@ -213,15 +208,9 @@ end
 end
 
 
-# ---------------------------------------------------------------------------- #
-#                                Contact kernels                               #
-# ---------------------------------------------------------------------------- #
 apply_contact!(contact::AbstractContact, grid::MultiFieldGrid, transfer, stage) =
     node_contact!(contact, grid, transfer, stage)
 
-# ---------------------------------------------------------------------------- #
-#                                  Algorithms                                  #
-# ---------------------------------------------------------------------------- #
 include("contact/bardenhagen.jl")
 include("contact/fracture.jl")
 include("contact/fracture_fields.jl")

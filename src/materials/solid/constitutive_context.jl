@@ -9,10 +9,8 @@
 #     component  --reads-->  ConstitutiveContext  <--filled by--  material_model
 #     component  --writes->  its OWN state only
 #
-# NOT to be confused with the particle ("material point" in MPM): the context is a
-# transient snapshot that exists only during one call of `material_model` and is
-# never stored. A new model therefore only depends on the fields of the context,
-# not on the types of the other components.
+# A new model only depends on the fields of the context, not on the types of the other
+# components.
 #
 # All fields are scalars of the kinematics precision T (plus the Kinematics), so
 # the struct is isbits and lives in registers inside the GPU kernel.
@@ -55,6 +53,10 @@ update t_n -> t_{n+1}. Not a particle and not stored.
 | `c0`          | longitudinal wave speed of the intact reference state (constant)         |
 | `D`           | damage of t_n that acts on the strength (`strength_damage`, 0 without)   |
 | `εp`          | equivalent plastic strain of t_n (0 without plasticity)                  |
+
+The return map is the exception: it gets a copy of the context in which `p` is the ACTING
+pressure (`acting_pressure`). After a plastic volume change `ρ_e`, `p`, `K` and `temperature`
+are re-evaluated before the damage update.
 
 `p` is evaluated at the NEW density: strength and damage act on the new deviator
 s_{n+1}, so they need a pressure of the same time level (with p_n a particle that

@@ -31,7 +31,8 @@
 #
 # Energy: v_cm is unchanged, so the kinetic energy lost at the node is
 #   Σ_b ½ m_b (|Δv_b|² - |Δv_b'|²) ≥ 0      (inelastic normal impact + friction)
-# Per field it is returned as `heat`; with heating = true it ends up in the
+# BeforeKick returns it per field as `heat`, AfterKick only the friction work of the
+# sliding fields (_friction_work); with heating = true the heat ends up in the
 # internal energy of the particles of that field (relative velocities only:
 # accurate in Float32 at high speed).
 #
@@ -49,12 +50,13 @@ Multi-velocity field contact after Bardenhagen et al. (2000) with Coulomb
 friction coefficient `μ ≥ 0` (`0`: frictionless, `Inf`: no slip). Every body
 gets its own velocity field (MultiFieldGrid); bodies that approach each other
 at a node get their normal relative velocity removed, separating bodies are free.
-The kinetic energy lost at the contact is booked as heat with `heating = true`.
+With `heating = true` the kinetic energy lost in the impact (`BeforeKick`) and the friction
+work of sliding contacts (`AfterKick`) are booked as heat.
 
 `normals` selects the mass gradient for the surface normals:
 `SplineMassGradient()` (default, gradient of the B-spline interpolant of the
 nodal masses, no extra cost in the P2G) or `ParticleMassGradient()` (P2G of
-Σ m_p ∇N_I as in the paper, about 1/3 more P2G work).
+Σ m_p ∇N_I as in the paper, a separate particle loop that only scatters to contact nodes).
 
 ```julia
 setup = SimulationSetup(dx = 0.1, t_max = 1.0, contact = BardenhagenContact(μ = 0.3))
@@ -102,13 +104,10 @@ contact_normals(c::BardenhagenContact) = c.normals
     end
 
     heat = if stage isa AfterKickNode
-        # contact force: only the friction work of the sliding fields (Nairn et al. 2018,
-        # see _friction_work), at most the kinetic energy that the correction removes at
-        # this node (safety bound: the contact never books more heat than it removes)
+        # at most the kinetic energy that the correction removes (safety bound)
         W = min(_friction_work(m, corr, stage.p_before, p_new, cut), max(sum(loss), zero(T)))
         map(m_b -> W * (m_b / M), m)
     else
-        # impact: the kinetic energy lost per field
         loss
     end
     return p_new, heat
@@ -127,9 +126,8 @@ end
 #              = J s_f² / (2 (s_f - s_s))   sliding starts within the step (s_s ≤ 0)
 #
 # For two fields Σ_b W_b = J × relative slip (the centre of mass terms cancel). Every
-# term is ≥ 0. The earlier W = -Σ_b J_t,b · ½ (v_before + v_final) also counted sticking
-# fields, whose impulse contains the reaction to the kick: the cross term with the slip
-# before the kick has either sign and created energy at nodes with a small field mass.
+# term is ≥ 0. Sticking fields must not be counted: their impulse contains the reaction to
+# the kick, whose cross term with the slip before the kick has either sign (creates energy).
 @inline function _friction_work(m::NTuple{N, T}, corr, p_before, p_new, cut) where {N, T}
     M  = sum(m)
     v0 = sum(p_before) / M                  # centre of mass velocity before the kick

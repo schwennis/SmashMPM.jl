@@ -25,16 +25,11 @@ end
     w = zero(T)
 
     if abs_d < T(0.5)
-        # Fall 1: |x| < 0.5
-        # N(x) = 0.75 - x^2
         w = T(0.75) - abs_d^2
     elseif abs_d < T(1.5)
-        # 0.5 <= |x| < 1.5
-        # N(x) = 0.5 * (1.5 - |x|)^2
         val = T(1.5) - abs_d
         w = T(0.5) * val^2
     else
-        # outside of support
         w = zero(T)
     end
 
@@ -56,12 +51,6 @@ end
 # ---------------------------------------------------------------------------- #
 #                     Precomputed weights of one stencil                       #
 # ---------------------------------------------------------------------------- #
-# The particle kernels get the weights of a stencil once per particle,
-#   W = stencil_weights(spline, grid_coords, base)
-# and then the weight of node base + (di, dj, dk) with stencil_weight(W, di, dj, dk).
-#
-# Generic fallback (every shape function, nothing to implement): the weight is
-# evaluated per node with `shapefunction`, exactly as before.
 # A tensor-product spline can overload `stencil_weights` with a table of its 1D
 # weights (as QuadraticSpline below): 3 × n instead of n³ × 3 1D evaluations.
 

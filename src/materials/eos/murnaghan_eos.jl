@@ -17,9 +17,6 @@ init_state(::MurnaghanEOS{T}) where {T} = MurnaghanState(zero(T))
 reference_soundspeed(eos::MurnaghanEOS) = sqrt(eos.K0 / eos.ρ0)
 
 
-# ---------------------------------------------------------------------------- #
-#                           update_eos implementation                          #
-# ---------------------------------------------------------------------------- #
 # p does not depend on e -> the predictor state is already the final state
 @inline correct_eos_energy(::MurnaghanEOS, st::MurnaghanState, ρ, e_new, dpde, Δe) = st
 

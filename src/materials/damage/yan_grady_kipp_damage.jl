@@ -12,7 +12,12 @@
 # with n_tot fixed by the material (not by the resolution), n_tot > 100 n_p.
 #
 # Evolution (per particle), Eq. (17)-(19):
-#   ε      = σ_max / ((1 - D) E)
+#   ε      = effective_tensile_strain(s, p, D_act, E), undegraded s and p:
+#            (σ_max(s) - p) / E                 p ≤ 0 (tension)
+#            (σ_max(s) - p / (1 - D_act)) / E   p > 0 (compression)
+#            Equals σ_max / ((1 - D_act) E) of the degraded stress if the damage model scales
+#            the deviator (e.g. J2Plasticity). If the yield surface contains D (Lundborg,
+#            Collins), s is not scaled and that form would overestimate ε.
 #   n_act  = min((ε / ε_min,p)^m_p, n_f,p),  m_p = ln n_f,p / ln(ε_max,p / ε_min,p)
 #   dD^⅓/dt = n_act c_g / R_s,   D <= n_act / n_f   (cap as in Benz & Asphaug)
 #
@@ -103,11 +108,6 @@ end
     st.n_f > zero(T) || return st
     kin, c = ctx.kin, ctx.c
 
-    # local tensile strain from the UNDAMAGED stress (s undegraded, ctx.p undegraded):
-    # ε = σ_max / E. Benz & Asphaug write σ_damaged / ((1 - D) E), which is the same only
-    # if the whole tensor is scaled with (1 - D); with a yield surface that contains D
-    # (Lundborg, Collins: deviator not degraded) that form overestimated ε by 1/(1 - D)
-    # and accelerated the damage itself.
     ε_eff = effective_tensile_strain(s, T(ctx.p), st.D_act, T(dm.E))
 
     D = st.D

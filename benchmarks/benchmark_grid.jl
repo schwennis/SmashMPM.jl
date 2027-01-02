@@ -1,5 +1,3 @@
-# File: benchmarks/benchmark_grid.jl
-
 """
     add_grid_benchmarks!(suite, backend; T=Float32, n_side=64, n_particles_sparse=25_000)
 

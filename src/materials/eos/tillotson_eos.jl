@@ -3,15 +3,15 @@
 # ---------------------------------------------------------------------------- #
 @kwdef struct TillotsonEOS{T} <: AbstractEquationOfState
     ρ0::T   # Reference density
-    A::T    # Tillotson parameter A
-    B::T    # Tillotson parameter B
-    α::T    # Tillotson parameter α
-    β::T    # Tillotson parameter β
+    A::T
+    B::T
+    α::T
+    β::T
     E0::T   # Reference energy
-    Eiv::T  # Initial energy for condensed state
-    Ecv::T  # Critical energy for expanded state
-    a::T    # Tillotson parameter a
-    b::T    # Tillotson parameter b
+    Eiv::T  # Energy of incipient vaporization
+    Ecv::T  # Energy of complete vaporization
+    a::T
+    b::T
     ρiv::T = zero(ρ0)   # Incipient vaporization density (0 = disabled)
 end
 
@@ -19,18 +19,14 @@ TillotsonEOS{T}(ρ0, A, B, α, β, E0, Eiv, Ecv, a, b) where {T} =
     TillotsonEOS{T}(ρ0, A, B, α, β, E0, Eiv, Ecv, a, b, zero(T))
 
 @kwdef struct TillotsonState{T} <: AbstractEoSState
-    p::T    # Pressure
+    p::T
 end
 
 
-# Initialization and reference sound speed
 init_state(::TillotsonEOS{T}) where {T} = TillotsonState(zero(T))
 reference_soundspeed(eos::TillotsonEOS) = sqrt(eos.A / eos.ρ0)
 
 
-# ---------------------------------------------------------------------------- #
-#                           update_eos implementation                          #
-# ---------------------------------------------------------------------------- #
 @inline function update_eos(eos::TillotsonEOS{T}, ::TillotsonState{T}, ρ::T, e::T) where {T}
     p, c, _ = _tillotson_p_c_dpde(eos, ρ, e)
     return TillotsonState(p), c
@@ -85,9 +81,6 @@ end
     return p, sqrt(c_squared), dp_de
 end
 
-# ---------------------------------------------------------------------------- #
-#                                    Helpers                                   #
-# ---------------------------------------------------------------------------- #
 @inline function _tillotson_omega(eos::TillotsonEOS{T}, ρ::T, e::T) where {T}
     b  = eos.b
     E0 = eos.E0

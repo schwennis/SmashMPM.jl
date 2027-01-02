@@ -47,8 +47,8 @@
 # of the split / dust fields only happens for particles that use them; with
 # split = true an intact particle with ∇D_p ≠ 0 looks up the read damage at its
 # P2G stencil. Without split no damage data exist at all (dust needs only the
-# mask), without split and dust there is no field choice (stage 1, like
-# BardenhagenContact).
+# mask), without split and dust there is no field choice (one
+# field per group, like BardenhagenContact).
 # ---------------------------------------------------------------------------- #
 const FIELD_SLOT_BASE  = 0
 const FIELD_SLOT_SPLIT = 1
@@ -193,7 +193,7 @@ every other contact returns the grid unchanged.
 """
 attach_fracture(contact::AbstractContact, grid, particle_sets) = grid
 function attach_fracture(c::FractureContact, grid::MultiFieldGrid, particle_sets)
-    (c.split | c.dust) || return grid       # stage 1: one fixed field per group, no field choice
+    (c.split | c.dust) || return grid       # one fixed field per group, no field choice
     K  = fields_per_group(c)
     fr = FractureFields(c, grid.fields, map(f -> (f - 1) ÷ K + 1, grid.set_field), particle_sets)
     return MultiFieldGrid(grid.fields, grid.mass_gradient, grid.set_field, fr, grid.contact_nodes, grid.origin, grid.inv_dx)

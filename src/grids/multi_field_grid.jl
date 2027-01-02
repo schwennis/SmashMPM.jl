@@ -5,9 +5,10 @@
 #
 # Every contact body (= field) gets its own grid of the same type, with the same
 # origin and node spacing, so node (i, j, k) is the same point in every field.
-# A particle set only reads from and scatters into the field of its body, so
-# bodies of different fields no longer stick together through shared nodes;
-# the contact algorithm (src/contact.jl) couples the fields node by node.
+# A particle set only reads from and scatters into the field of its body
+# (FractureContact: one of up to three fields of its body, chosen per node), so
+# different bodies do not stick together through shared nodes; the contact
+# algorithm (src/contact.jl) couples the fields node by node.
 #
 #   fields[f]           DenseGrid or SparseGrid of field f (all of the same type)
 #   mass_gradient[f]    only for ParticleMassGradient normals: ∇m_I = Σ_p m_p ∇N_I(x_p)
@@ -20,7 +21,8 @@
 #                       damage buffers; src/contact/fracture_fields.jl), else nothing
 #
 # Every grid operation (kick, external forces, boundary conditions, reset, heat
-# bookkeeping) runs field by field with the unchanged single-grid code. The
+# bookkeeping) runs field by field with the unchanged single-grid code (only
+# FFTSelfGravity sums the mass of all fields first). The
 # particle kernels see one field at a time through the usual grid access
 # interface (read_access(grid, s) / write_access(grid, s)): the P2G of a field is
 # exactly the single-grid P2G.

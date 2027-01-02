@@ -369,11 +369,12 @@ end
         c in (BardenhagenContact(μ = 0.3), FractureContact(μ_body = 0.3)), G in (DenseGrid, SparseGrid)
     # Every field sees a free surface at the contact: the stress kicks the edge nodes towards
     # the other body. That velocity is the contact force, not dissipation (AfterKick books
-    # only the friction work). Booking it as heat made the total grow every step.
+    # only the friction work). Booking it as heat would make the total grow
+    # every step.
     hot, cold, plain = stressed_cubes(c, G)
     E0 = energy_budget(hot).total
     e_max = max_energy_growth!(hot, (hot, cold, plain), 200)
-    @test e_max <= 1 + 1e-3                                         # was +3 % here, ×3 in a stiff impact
+    @test e_max <= 1 + 1e-3                                         # ×3 in a stiff impact if the contact force were booked as heat
     @test energy_budget(hot).total > energy_budget(cold).total      # the heat is booked
     @test energy_budget(hot).total / E0 > energy_budget(plain).total / E0 - 0.05   # loses about as much as one grid
 end
@@ -383,7 +384,7 @@ end
     # without contact). energy_budget takes the grid kinetic energy of the kicked state, half
     # a step off the elastic energy; during the compression ~2 % of E0 per step change form.
     # A time integration effect, not an energy source: it vanishes with dt
-    # (diagnostics/heating_energy_timestep.jl: 3.0 / 1.3 / 0.5 % at CFL 0.4 / 0.2 / 0.1).
+    # (3.0 / 1.3 / 0.5 % at CFL 0.4 / 0.2 / 0.1).
     overshoot(cfl) = ((hot, cold, plain) = stressed_cubes(BardenhagenContact(μ = 0.3), DenseGrid; shift = 0.0, cfl);
                       max_energy_growth!(hot, (hot,), round(Int, 31 * 0.4 / cfl) + 10) - 1)
     o4, o2 = overshoot(0.4), overshoot(0.2)

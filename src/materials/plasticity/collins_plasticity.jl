@@ -2,7 +2,7 @@
 #             Collins Plasticity (Collins et al. 2004, miluphcuda)             #
 # ---------------------------------------------------------------------------- #
 # Strength of YieldPlasticity (see yield_plasticity.jl) and the preset
-# CollinsStrength + RadialReturn + EnergySoftening.
+# CollinsStrength + RadialReturn (+ EnergySoftening for finite e_melt).
 #
 # Port of COLLINS_PLASTICITY (+ COLLINS_PLASTICITY_INCLUDE_MELT_ENERGY, FRAGMENTATION)
 # of miluphcuda, src/plasticity.cu, `plasticityModel`:

@@ -34,7 +34,8 @@
 # Energy: v_cm of the node is unchanged, so the loss is evaluated relative to it
 # (Galilean invariant, no cancellation in Float32 at km/s):
 #   ΔE = Σ_f ½ m_f |v_f - v_cm|² (before) - Σ_f ½ m_f |v_f' - v_cm|² (after) ≥ 0
-# With heating it goes to e_mix of the fields taking part, by mass share.
+# With heating the heat goes to e_mix of the fields taking part, by mass share: ΔE in the
+# stage BeforeKick, only the friction work of sliding pairs (at most ΔE) in AfterKick.
 #
 # Field layout (field index f = 1, 2, ...): K = 1 + split + dust fields per
 # group, group-major: f = (group - 1) K + kind + 1, kind 0 = base, then split,
@@ -170,11 +171,8 @@ end
     tol = max(T(c.tol), 4 * eps(T)) * maximum(norm, p)
     p_new, λn, λt = _solve_pairs(pairs, m_inv, p, tol, c.max_iter)
 
-    # heat, shared by mass (ΔE assigned once: the closure below must not capture a
-    # reassigned variable, GPU / no boxing)
-    # AfterKick: the friction work of the sliding pairs (Nairn et al. 2018, see
-    # _friction_work), at most the kinetic energy that the correction removes at
-    # this node (safety bound: the contact never books more heat than it removes)
+    # ΔE is assigned once: the closure below must not capture a reassigned variable (GPU, boxing).
+    # AfterKick: at most the kinetic energy that the correction removes (safety bound)
     ΔE = stage isa AfterKickNode ?
          min(_friction_work(pairs, λn, λt, m_inv, stage.p_before, p_new),
              max(_kinetic_loss(m, p, p_new, v_cm, cut), zero(T))) :
@@ -281,9 +279,9 @@ end
 #   W          = J ½ (s_s + s_f)            sliding during the whole step (s_s > 0)
 #              = J s_f² / (2 (s_f - s_s))   sliding starts within the step (s_s ≤ 0)
 #
-# Every term is ≥ 0. The earlier W = λ_t · ½ (v_before + v_final) also counted sticking
-# pairs, where λ_t contains the reaction m_red Δv_kick: the cross term with the slip
-# before the kick has either sign and created energy at nodes with a small field mass.
+# Every term is ≥ 0. Sticking pairs must not be counted: their λ_t contains the reaction
+# m_red Δv_kick, whose cross term with the slip before the kick has either sign (creates
+# energy).
 @inline function _friction_work(pairs::NTuple{NP, ContactPair{T}}, λn, λt, w::NTuple{N, T}, p0, p1) where {NP, N, T}
     tol = one(T) - sqrt(eps(T))
     v0, v1 = map(*, w, p0), map(*, w, p1)
